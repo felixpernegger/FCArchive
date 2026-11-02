@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Run comparator on one config, sandboxed, failing closed.
+
+Usage: scripts/comparator CONFIG [--paranoid] [--timeout SECONDS]
+
+Exit codes follow `lake comparator`: 0 accepted, 1 rejected, 2 could not run
+(sandbox or tools unavailable, bad config). Any comparator failure counts as a
+rejection, so an infrastructure error can never come out as "accepted".
+
+Backends:
+  standalone  leanprover/comparator + lean4export + landrun (Lean < 4.35), wrapped in
+              systemd-run with AF_UNIX/AF_INET/AF_INET6 denied. comparator calls landrun
+              with --best-effort; Landlock ABI < 9 cannot restrict pathname UNIX sockets
+              and ABI < 10 cannot restrict UDP, which the socket-family filter covers.
+  lake        `lake comparator` (Lean >= 4.35), bwrap sandbox.
+"""
+import argparse
+import ctypes
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+BACKEND = "standalone"
+
+ROOT = Path(__file__).resolve().parent.parent
+TOOLS_BIN = ROOT / ".tools" / "bin"
+ELAN_BIN = Path.home() / ".elan" / "bin"
+PERMITTED_AXIOMS = ["propext", "Quot.sound", "Classical.choice"]
+MIN_LANDLOCK_ABI = 8
+DENIED_FAMILIES = "~AF_UNIX AF_INET AF_INET6"
+
+
+class CannotRun(Exception):
+    pass
+
+
+def landlock_abi() -> int:
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise CannotRun(f"unsupported platform {platform.system()}/{platform.machine()}")
+    libc = ctypes.CDLL(None, use_errno=True)
+    # landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION); syscall 444 on x86_64.
+    abi = libc.syscall(444, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+    if abi < 0:
+        raise CannotRun(f"Landlock unavailable (errno {ctypes.get_errno()})")
+    return abi
+
+
+def tool(name: str) -> str:
+    path = TOOLS_BIN / name
+    if not os.access(path, os.X_OK):
+        raise CannotRun(f"{path} missing; run tools/install.sh")
+    return str(path.resolve())
+
+
+def sandbox_env() -> dict:
+    return {
+        "PATH": f"{TOOLS_BIN}:{ELAN_BIN}:/usr/bin:/bin",
+        "HOME": str(Path.home()),
+        "COMPARATOR_LANDRUN": tool("landrun"),
+        "COMPARATOR_LEAN4EXPORT": tool("lean4export"),
+        "COMPARATOR_NANODA": str((TOOLS_BIN / "nanoda_bin").resolve()),
+    }
+
+
+def systemd_run(cmd: list, env: dict, timeout: int | None = None, **kw) -> subprocess.CompletedProcess:
+    if shutil.which("systemd-run") is None:
+        raise CannotRun("systemd-run not found")
+    args = ["systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect",
+            f"--property=RestrictAddressFamilies={DENIED_FAMILIES}",
+            f"--working-directory={ROOT}"]
+    if timeout:
+        args.append(f"--property=RuntimeMaxSec={timeout}")
+    for k, v in env.items():
+        args += ["-E", f"{k}={v}"]
+    return subprocess.run(args + ["--"] + cmd, **kw)
+
+
+def preflight(env: dict) -> None:
+    abi = landlock_abi()
+    if abi < MIN_LANDLOCK_ABI:
+        raise CannotRun(f"Landlock ABI {abi} < {MIN_LANDLOCK_ABI}")
+    # Exercise the same stack comparator uses: systemd-run → landrun --best-effort.
+    with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as allowed, \
+         tempfile.TemporaryDirectory(dir=ROOT / ".tools") as denied:
+        probe = (
+            f"touch {allowed}/ok; touch {denied}/escape; "
+            "python3 -I -c 'import socket\n"
+            "for f in (socket.AF_UNIX, socket.AF_INET, socket.AF_INET6):\n"
+            "    try:\n"
+            "        socket.socket(f, socket.SOCK_DGRAM)\n"
+            "        print(\"socket-allowed\", f)\n"
+            "    except OSError:\n"
+            "        pass'"
+        )
+        # Same base flags as comparator v4.33.0's buildLandrunArgs.
+        r = systemd_run([env["COMPARATOR_LANDRUN"], "--best-effort", "--ro", "/", "--rw", "/dev",
+                         "-ldd", "-add-exec", "--rox", "/usr", "--rwx", allowed,
+                         "--", "/bin/sh", "-c", probe],
+                        env, capture_output=True, text=True)
+        if not (Path(allowed) / "ok").exists():
+            raise CannotRun(f"sandbox probe did not run: {r.stderr.strip()}")
+        if (Path(denied) / "escape").exists():
+            raise CannotRun("sandbox probe wrote outside its writable path")
+        if "socket-allowed" in r.stdout:
+            raise CannotRun(f"socket family filter not effective: {r.stdout.strip()}")
+
+
+def load_config(path: Path) -> dict:
+    try:
+        cfg = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        raise CannotRun(f"config {path}: {e}")
+    for key in ("challenge_module", "solution_module", "theorem_names", "permitted_axioms"):
+        if key not in cfg:
+            raise CannotRun(f"config {path}: missing {key}")
+    if cfg["permitted_axioms"] != PERMITTED_AXIOMS:
+        raise CannotRun(f"config {path}: permitted_axioms must be {PERMITTED_AXIOMS}")
+    if cfg.get("definition_names"):
+        raise CannotRun(f"config {path}: definition_names is forbidden")
+    return cfg
+
+
+def run_standalone(config: Path, paranoid: bool, timeout: int) -> int:
+    cfg = load_config(config)
+    env = sandbox_env()
+    preflight(env)
+    if paranoid:
+        cfg["enable_nanoda"] = True
+        tool("nanoda_bin")
+    cfg.setdefault("enable_nanoda", False)
+    with tempfile.NamedTemporaryFile("w", suffix=".json", dir=ROOT / ".tools", delete=False) as f:
+        json.dump(cfg, f)
+    try:
+        r = systemd_run(["lake", "env", tool("comparator"), f.name], env, timeout=timeout)
+    finally:
+        os.unlink(f.name)
+    return 0 if r.returncode == 0 else 1
+
+
+def run_lake(config: Path, paranoid: bool, timeout: int) -> int:
+    load_config(config)
+    cmd = ["lake", "comparator", f"--config={config}"] + (["--paranoid"] if paranoid else [])
+    r = subprocess.run(cmd, cwd=ROOT, timeout=timeout)
+    return r.returncode if r.returncode in (0, 1, 2) else 2
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("config", type=Path)
+    ap.add_argument("--paranoid", action="store_true", help="also run every available external kernel")
+    ap.add_argument("--timeout", type=int, default=3600)
+    args = ap.parse_args()
+    try:
+        run = run_standalone if BACKEND == "standalone" else run_lake
+        return run(args.config.resolve(), args.paranoid, args.timeout)
+    except CannotRun as e:
+        print(f"comparator: cannot run: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
