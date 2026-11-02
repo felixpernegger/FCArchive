@@ -75,6 +75,21 @@ class Pure(unittest.TestCase):
             r.data["infrastructure"] = True
         return r
 
+    def test_comment_body_is_inert(self):
+        evil = {"results": [{"entry": "entries/x](https://evil)@someone.toml", "result": "<script>",
+                             "kernels": [{"name": "lean"}, {"name": "@everyone"}],
+                             "reasons": ["@felixpernegger ~~~\n# injected"], "comparator_log_tail": ["x"]}]}
+        body = fa.comment_body({"ok": "yes", "trusted_paths": {"violations": ["@x see [link](http://y)"]}}, evil)
+        self.assertIn("(invalid entry name)", body)
+        self.assertIn("**invalid**", body)
+        self.assertNotIn("@everyone", body)
+        self.assertIn("Gate: **FAILED**", body)  # "yes" is not True
+        outside = "\n".join(l for l in body.split("~~~text")[0].splitlines())
+        self.assertNotIn("@x", outside)
+        for chunk in body.split("~~~text")[1:]:  # every untrusted string sits inside a fence
+            self.assertIn("\n~~~", chunk)
+        self.assertNotIn("~~~\n# injected", body)
+
     def test_classify(self):
         self.assertEqual(fa.classify(self._report(ok=True), False), "ok")
         self.assertEqual(fa.classify(self._report(infra=True, reasons=["x"]), True), "error")
@@ -98,9 +113,12 @@ class Repo(unittest.TestCase):
         sh("git", "clone", "-q", "--local", str(REPO), str(self.root), cwd=REPO)
         for rel in ("scripts/fcarchive.py", "scripts/comparator", ".gitignore"):
             shutil.copy2(REPO / rel, self.root / rel)
+        sh("git", "rm", "-rq", "--ignore-unmatch", "ledger", cwd=self.root)  # ledger lives on its own branch
         sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "test base", "--allow-empty",
            cwd=self.root)
         self.base = sh("git", "rev-parse", "HEAD", cwd=self.root).strip()
+        sh("git", "worktree", "add", "-q", "-b", "ledger", "ledger", "origin/ledger", cwd=self.root)
+        self.ledger_base = sh("git", "rev-parse", "HEAD", cwd=self.root / "ledger").strip()
         self.fa = load(self.root)
 
     def tearDown(self):
@@ -192,21 +210,33 @@ class Repo(unittest.TestCase):
         r = self.trusted()
         self.assertTrue(any("deleting entries or solutions" in v for v in r["violations"]), r)
 
-    def test_ledger_untouchable_in_pr_and_append_only(self):
+    def test_ledger_untouchable_in_pr(self):
+        # ledger/ is gitignored on main; a PR would have to force-add it.
+        sh("git", "worktree", "remove", "--force", "ledger", cwd=self.root)
         self.write("ledger/records/2026-11/r1.json", "{}")
+        sh("git", "add", "-f", "ledger/records/2026-11/r1.json", cwd=self.root)
         self.assertTrue(any("ledger records are written only" in v for v in self.trusted()["violations"]))
-        # Append-only: a well-formed added record is fine; modifying or deleting one is not.
-        res = self._fake_result()
-        path = self.fa.write_record(res)
-        (self.root / "ledger/records/2026-11/r1.json").unlink()
-        self.assertTrue(self.fa.check_ledger_append_only(self.base)["ok"])
-        self.commit()
-        base2 = sh("git", "rev-parse", "HEAD", cwd=self.root).strip()
+
+    def test_ledger_branch_append_only(self):
+        lg = self.root / "ledger"
+        ok = lambda base: self.fa.check_ledger_append_only(base)["ok"]
+        path = self.fa.write_record(self._fake_result())
+        self.assertTrue(ok(self.ledger_base))
+        (lg / "notes.txt").write_text("x")
+        self.assertFalse(ok(self.ledger_base))  # only records/<YYYY-MM>/<id>.json may appear
+        (lg / "notes.txt").unlink()
+        sh("git", "add", "-A", cwd=lg)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "r", cwd=lg)
+        base2 = sh("git", "rev-parse", "HEAD", cwd=lg).strip()
         path.write_text(path.read_text().replace('"ok"', '"stale"'))
-        r = self.fa.check_ledger_append_only(base2)
-        self.assertFalse(r["ok"])
+        self.assertFalse(ok(base2))  # modified
+        sh("git", "checkout", "--", ".", cwd=lg)
         path.unlink()
-        self.assertFalse(self.fa.check_ledger_append_only(base2)["ok"])
+        self.assertFalse(ok(base2))  # deleted
+        sh("git", "checkout", "--", ".", cwd=lg)
+        bad = path.with_name("20991231T000000Z-x-0000000.json")
+        bad.write_text(json.dumps({"id": "something-else", **{k: None for k in self.fa.LEDGER_FIELDS - {"id"}}}))
+        self.assertFalse(ok(base2))  # file name must equal id
 
     def _fake_result(self, entry="entries/Wikipedia/CarmichaelTotient.toml", ts="2026-11-02T12:00:00Z"):
         return {"entry": entry, "fc_module": "FormalConjectures.Wikipedia.CarmichaelTotient",
@@ -258,6 +288,45 @@ class Repo(unittest.TestCase):
         self.write("FCArchive/Solutions/Wikipedia/Orphan.lean", "module\n")
         r = self.fa.check_consistency()
         self.assertIn("solution without entry: Wikipedia/Orphan", r["problems"])
+
+    def gate(self, author_id, head_repo="me/archive", base_repo="me/archive"):
+        return self.fa.ci_gate(self.base, author_id, head_repo, base_repo)
+
+    def test_gate_maintainer_list_from_base(self):
+        me = 188575194
+        p = self.root / "lakefile.toml"
+        p.write_text(p.read_text() + "\n# maintainer change\n")
+        self.assertTrue(self.gate(me)["ok"])
+        self.assertFalse(self.gate(me, head_repo="fork/archive")["ok"])  # same id, but from a fork
+        self.assertFalse(self.gate(12345)["ok"])
+        # A PR cannot add itself to the allowlist: the list is read from the base revision.
+        m = json.loads((self.root / ".github/maintainers.json").read_text())
+        m["maintainers"].append({"login": "evil", "id": 12345, "scope": "all"})
+        (self.root / ".github/maintainers.json").write_text(json.dumps(m))
+        self.assertFalse(self.gate(12345)["ok"])
+
+    def test_gate_pin_scope(self):
+        m = json.loads((self.root / ".github/maintainers.json").read_text())
+        m["maintainers"].append({"login": "bump-bot[bot]", "id": 999, "scope": "pin"})
+        (self.root / ".github/maintainers.json").write_text(json.dumps(m))
+        self.commit("add bot")
+        self.base = sh("git", "rev-parse", "HEAD", cwd=self.root).strip()
+        p = self.root / "lean-toolchain"
+        p.write_text(p.read_text())
+        (self.root / "lake-manifest.json").write_text((self.root / "lake-manifest.json").read_text() + "\n")
+        self.assertTrue(self.gate(999)["ok"])
+        (self.root / "scripts/comparator").write_text("#!/bin/sh\nexit 0\n")
+        r = self.gate(999)
+        self.assertFalse(r["ok"])
+        self.assertIn("scripts/comparator: trusted path changed", r["trusted_paths"]["violations"])
+
+    def test_gate_schema_of_changed_entries(self):
+        self.new_entry()
+        self.fa.generate(check=False)
+        self.assertTrue(self.gate(1)["ok"])
+        self.write("entries/Wikipedia/BealConjecture.toml", 'fc_module = "x"\ntheorems = []\n')
+        self.fa.generate(check=False)
+        self.assertFalse(self.gate(1)["ok"])
 
 
 class Pin(unittest.TestCase):

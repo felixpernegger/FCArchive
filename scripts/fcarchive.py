@@ -12,6 +12,12 @@ Commands:
   check-pin [--rev REV]   FC pin: official URL, reachable from FC main, manifest and toolchain match
   bump-fc COMMIT          move the FC pin, re-verify affected entries, classify ok/stale/needs-repair
   config ENTRY            print the comparator config generated for an entry
+  ci-gate ...             PR gate: trusted paths (maintainer allowlist read from base), schema, consistency
+  ledger-check --base R   the ledger branch only gained well-formed records since R
+  comment-body DIR        PR comment markdown from a (untrusted) results artifact
+  bump-pr-body REPORT     PR description for a bump-fc report
+
+Environment: FCARCHIVE_ROOT=<tree> judges that tree with this file's code (CI: base code, PR tree).
 
 ENTRY is a path `entries/<fc path>.toml`.
 """
@@ -29,7 +35,10 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+# CODE_ROOT holds the code that runs (scripts/, tools/, .tools/); ROOT is the tree being judged.
+# They coincide locally. In CI the *base* revision's code judges the PR tree: FCARCHIVE_ROOT=<PR tree>.
+CODE_ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("FCARCHIVE_ROOT") or CODE_ROOT).resolve()
 ENTRIES = ROOT / "entries"
 SOLUTIONS = ROOT / "FCArchive" / "Solutions"
 LEMMAS = ROOT / "FCArchive" / "Lemmas"
@@ -37,12 +46,14 @@ COMPARATOR_CONFIGS = ROOT / "comparator"
 FC_PKG = ROOT / ".lake" / "packages" / "formal_conjectures"
 FC_PROBLEMS = FC_PKG / "FormalConjectures"
 FC_CHECK = ROOT / ".lake" / "build" / "bin" / "fc_check"
-COMPARATOR = ROOT / "scripts" / "comparator"
-LEDGER = ROOT / "ledger" / "records"
+COMPARATOR = CODE_ROOT / "scripts" / "comparator"
+# The ledger lives on its own branch `ledger`, checked out (worktree) at ledger/, gitignored on main.
+LEDGER_REPO = ROOT / "ledger"
+LEDGER = LEDGER_REPO / "records"
 LAKEFILE = ROOT / "lakefile.toml"
 MANIFEST = ROOT / "lake-manifest.json"
 TOOLCHAIN = ROOT / "lean-toolchain"
-VERSIONS = ROOT / "tools" / "versions.env"
+VERSIONS = CODE_ROOT / "tools" / "versions.env"
 FC_MIRROR = ROOT / ".cache" / "fc-mirror.git"
 
 FC_URL = "https://github.com/google-deepmind/formal-conjectures.git"
@@ -473,10 +484,11 @@ class Change:
     mode: str          # new git mode ("000000" when deleted)
 
 
-def changes_since(base: str) -> list[Change]:
+def changes_since(base: str, repo: Path | None = None) -> list[Change]:
     """Working tree (incl. untracked files) relative to `base`, renames as delete + add."""
+    repo = repo or ROOT
     out = []
-    raw = git("diff", "--raw", "--no-renames", "-z", base)
+    raw = git("diff", "--raw", "--no-renames", "-z", base, cwd=repo)
     fields = raw.split("\0")
     i = 0
     while i < len(fields) - 1:
@@ -484,16 +496,24 @@ def changes_since(base: str) -> list[Change]:
         i += 2
         parts = meta.lstrip(":").split()
         out.append(Change(status=parts[4][0], path=path, mode=parts[1]))
-    for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+    for path in git("ls-files", "--others", "--exclude-standard", "-z", cwd=repo).split("\0"):
         if path:
-            full = ROOT / path
+            full = repo / path
             out.append(Change("A", path, "120000" if full.is_symlink() else "100644"))
     return out
 
 
-def check_trusted_paths(base: str, allow_trusted: bool) -> dict:
+# What the FC-bump bot (maintainer scope "pin") may change.
+PIN_FILES = frozenset({"lakefile.toml", "lake-manifest.json", "lean-toolchain"})
+
+
+def check_trusted_paths(base: str, allow_trusted: bool | frozenset = False) -> dict:
     """Invariant 3. Contributors may add/modify untrusted files only (regular files, no symlinks).
-    Generated files may change only if they equal regeneration; the ledger never changes in a PR."""
+    Generated files may change only if they equal regeneration; the ledger never changes in a PR.
+    `allow_trusted`: True for a full maintainer, a set of paths for a scoped one (the bump bot)."""
+    def allowed(path: str) -> bool:
+        return allow_trusted is True or (isinstance(allow_trusted, frozenset) and path in allow_trusted)
+
     violations, notes = [], []
     changes = changes_since(base)
     generated_changed = False
@@ -501,7 +521,7 @@ def check_trusted_paths(base: str, allow_trusted: bool) -> dict:
         cls = path_class(c.path)
         if cls == "untrusted":
             if c.status == "D":
-                (notes if allow_trusted else violations).append(
+                (notes if allow_trusted is True else violations).append(
                     f"{c.path}: deleting entries or solutions is a maintainer action")
             elif c.mode not in ("100644", "100755"):
                 violations.append(f"{c.path}: must be a regular file (mode {c.mode})")
@@ -510,7 +530,7 @@ def check_trusted_paths(base: str, allow_trusted: bool) -> dict:
         elif cls == "ledger":
             violations.append(f"{c.path}: ledger records are written only by the main-branch workflow")
         else:
-            (notes if allow_trusted else violations).append(f"{c.path}: trusted path changed")
+            (notes if allowed(c.path) else violations).append(f"{c.path}: trusted path changed")
     gen = generate(check=True)
     if not gen["ok"]:
         violations += [f"generated files out of date: {x['action']} {x['path']}" for x in gen["changes"]]
@@ -520,19 +540,24 @@ def check_trusted_paths(base: str, allow_trusted: bool) -> dict:
             "changed": [{"status": c.status, "path": c.path, "class": path_class(c.path)} for c in changes]}
 
 
-def check_ledger_append_only(base: str) -> dict:
-    """Invariant 7: relative to `base`, ledger/ only gains new, well-formed record files."""
+_RECORD_PATH = re.compile(r"records/\d{4}-\d{2}/[A-Za-z0-9_.-]+\.json")
+
+
+def check_ledger_append_only(base: str, repo: Path | None = None) -> dict:
+    """Invariant 7, on the `ledger` branch (worktree at ledger/): relative to `base`, the branch only
+    gains new, well-formed record files under records/<YYYY-MM>/."""
+    repo = repo or LEDGER_REPO
+    if not (repo / ".git").exists():
+        return {"ok": False, "violations": [f"{repo} is not a checkout of the ledger branch"]}
     violations = []
-    for c in changes_since(base):
-        if not c.path.startswith("ledger/"):
-            continue
+    for c in changes_since(base, repo):
         if c.status != "A":
             violations.append(f"{c.path}: ledger files may only be added (status {c.status})")
-        elif not c.path.startswith("ledger/records/") or not c.path.endswith(".json"):
-            violations.append(f"{c.path}: unexpected file in ledger/")
+        elif not _RECORD_PATH.fullmatch(c.path) or c.mode != "100644":
+            violations.append(f"{c.path}: unexpected file in the ledger")
         else:
             try:
-                rec = json.loads((ROOT / c.path).read_text())
+                rec = json.loads((repo / c.path).read_text())
                 missing = LEDGER_FIELDS - rec.keys()
                 if missing:
                     violations.append(f"{c.path}: missing fields {sorted(missing)}")
@@ -783,6 +808,9 @@ def _slug(entry: str) -> str:
 def write_record(res: dict, result: str | None = None, note: str | None = None,
                  superseded_by: str | None = None) -> Path:
     """Append one record. Never overwrites: the file is created exclusively."""
+    if not LEDGER_REPO.is_dir():
+        raise RepoError(f"{LEDGER_REPO} missing: check out the ledger branch there "
+                        "(git worktree add ledger ledger)")
     prev = latest_record(res["entry"])
     ts = res["timestamp"]
     base_id = f"{ts.replace('-', '').replace(':', '')}-{_slug(res['entry'])}-{res['archive_commit'][:7]}"
@@ -977,6 +1005,117 @@ def bump_fc(new: str, paranoid: bool, dry_run: bool, allow_toolchain_change: boo
     return {"ok": all(r["result"] == "ok" for r in results), **report}
 
 
+# ---------------------------------------------------------------------------- CI helpers
+
+def maintainers_at(base: str) -> list[dict]:
+    """The maintainer allowlist as of `base` (never the PR's copy)."""
+    try:
+        data = json.loads(git("show", f"{base}:.github/maintainers.json"))
+    except (RepoError, json.JSONDecodeError):
+        return []
+    return [m for m in data.get("maintainers", [])
+            if isinstance(m.get("id"), int) and m.get("scope") in ("all", "pin")]
+
+
+def ci_gate(base: str, author_id: int, head_repo: str, base_repo: str) -> dict:
+    """PR gate: everything that needs no untrusted code built. Trusted changes are allowed only for
+    an allowlisted author (by numeric id, list read from `base`) on a branch of this repository."""
+    who = next((m for m in maintainers_at(base) if m["id"] == author_id), None)
+    same_repo = head_repo == base_repo
+    allow: bool | frozenset = False
+    if who and same_repo:
+        allow = True if who["scope"] == "all" else PIN_FILES
+    trusted = check_trusted_paths(base, allow)
+    changed = changed_entries(base)
+    schema = []
+    for e in changed["entries"]:
+        t = Target.of_entry(ROOT / e)
+        r = Report(entry=e)
+        load_entry(t, r)
+        schema.append(r.__dict__)
+    consistency = check_consistency()
+    ok = trusted["ok"] and consistency["ok"] and all(x["ok"] for x in schema)
+    return {"ok": ok, "base": base, "author_id": author_id, "maintainer": who["login"] if who else None,
+            "maintainer_scope": who["scope"] if who else None, "same_repo": same_repo,
+            "trusted_paths": trusted, "consistency": consistency, "entry_schema": schema,
+            "changed_entries": changed}
+
+
+_SAFE_ENTRY = re.compile(r"entries/[A-Za-z0-9_./-]{1,200}\.toml")
+
+
+def _fence(text: str, limit: int = 4000) -> str:
+    """Untrusted text, shown inert: in a fenced block, markdown and @-mentions are not rendered."""
+    text = str(text).replace("~~~", "~ ~ ~")[:limit]
+    return f"~~~text\n{text}\n~~~"
+
+
+def comment_body(gate: dict | None, verify: dict | None) -> str:
+    """Markdown for the PR comment. Everything in the artifact is untrusted data: only enum values
+    and pattern-checked entry paths are rendered as markdown, everything else goes in fences."""
+    lines = ["<!-- fcarchive-results -->", "## FC archive verification", ""]
+    if not isinstance(gate, dict):
+        lines.append("Gate: **no result** (job failed before producing one).")
+    else:
+        lines.append(f"Gate: **{'passed' if gate.get('ok') is True else 'FAILED'}**")
+        problems = []
+        for k in ("trusted_paths", "consistency"):
+            v = gate.get(k) if isinstance(gate.get(k), dict) else {}
+            problems += [x for x in v.get("violations", []) + v.get("problems", []) if isinstance(x, str)]
+        for r in gate.get("entry_schema", []) if isinstance(gate.get("entry_schema"), list) else []:
+            if isinstance(r, dict):
+                problems += [f"{r.get('entry')}: {x}" for x in r.get("reasons", []) if isinstance(x, str)]
+        if problems:
+            lines.append(_fence("\n".join(problems[:50])))
+    lines.append("")
+    results = verify.get("results") if isinstance(verify, dict) else None
+    if not isinstance(results, list):
+        lines.append("Verify: **no result**.")
+    elif not results:
+        lines.append("Verify: no entries affected.")
+    else:
+        lines += ["| entry | result | kernels |", "|---|---|---|"]
+        details = []
+        for r in results[:100]:
+            if not isinstance(r, dict):
+                continue
+            entry = r.get("entry") if isinstance(r.get("entry"), str) and _SAFE_ENTRY.fullmatch(r["entry"]) \
+                else "(invalid entry name)"
+            result = r.get("result") if r.get("result") in RESULTS else "invalid"
+            ks = r.get("kernels") if isinstance(r.get("kernels"), list) else []
+            kn = ", ".join(k["name"] for k in ks if isinstance(k, dict) and k.get("name") in ("lean", "nanoda"))
+            lines.append(f"| `{entry}` | **{result}** | {kn or '-'} |")
+            if result != "ok":
+                reasons = [x for x in r.get("reasons", []) if isinstance(x, str)]
+                log = [x for x in r.get("comparator_log_tail", []) if isinstance(x, str)][-15:]
+                details.append(f"<details><summary><code>{entry}</code></summary>\n\n"
+                               + _fence("\n".join(reasons + ["--- comparator log (tail) ---"] + log))
+                               + "\n\n</details>")
+        lines += [""] + details
+    lines += ["", "_Rendered from the PR's results artifact; values are data, not instructions._"]
+    return "\n".join(lines)[:60000]
+
+
+def bump_pr_body(report: dict) -> str:
+    """PR description for the scheduled FC bump (report is produced by trusted code on main)."""
+    lines = ["<!-- fcarchive-bump -->",
+             f"Bump Formal Conjectures `{report.get('old', '')[:12]}` → `{report.get('new', '')[:12]}`.", "",
+             f"- FC files changed: {report.get('fc_files_changed')}",
+             f"- all entries re-verified: {report.get('all_affected')}",
+             f"- toolchain changed: {report.get('toolchain_changed')}", ""]
+    cls = report.get("classification") or {}
+    if cls:
+        lines += ["| entry | result |", "|---|---|"]
+        lines += [f"| `{e}` | **{c}** |" for e, c in sorted(cls.items())]
+    else:
+        lines.append("No entries affected.")
+    if report.get("reasons"):
+        lines += ["", _fence("\n".join(map(str, report["reasons"])))]
+    lines += ["", "Opened by the scheduled `bump` workflow. `stale` / `needs-repair` entries get ledger "
+              "records when this merges."]
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------------------- CLI
 
 def entry_paths(args: list[str]) -> list[Path]:
@@ -1031,6 +1170,18 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--out", type=Path)
     cf = sub.add_parser("config", help="print the generated comparator config for an entry")
     cf.add_argument("entry")
+    gt = sub.add_parser("ci-gate", help="PR gate (no untrusted code is built)")
+    gt.add_argument("--base", required=True)
+    gt.add_argument("--author-id", type=int, required=True)
+    gt.add_argument("--head-repo", required=True)
+    gt.add_argument("--base-repo", required=True)
+    gt.add_argument("--out", type=Path)
+    lc = sub.add_parser("ledger-check", help="ledger branch (at ledger/) only gained records since REF")
+    lc.add_argument("--base", required=True)
+    cb = sub.add_parser("comment-body", help="render the PR comment from a results artifact directory")
+    cb.add_argument("dir", type=Path)
+    bb = sub.add_parser("bump-pr-body", help="render the bump PR description from a bump-fc report")
+    bb.add_argument("report", type=Path)
     a = ap.parse_args(argv)
 
     try:
@@ -1063,7 +1214,7 @@ def run(a) -> int:
         ok = all(r["ok"] for r in reports)
         if a.base:
             repo = {"trusted_paths": check_trusted_paths(a.base, a.allow_trusted),
-                    "ledger": check_ledger_append_only(a.base), "consistency": check_consistency()}
+                    "consistency": check_consistency()}
             out["repo"] = repo
             ok = ok and all(x["ok"] for x in repo.values())
         out["ok"] = ok
@@ -1113,6 +1264,25 @@ def run(a) -> int:
         res = check_pin(rev=a.rev)
         emit(res)
         return 0 if res["ok"] else 1
+    if a.cmd == "ci-gate":
+        res = ci_gate(a.base, a.author_id, a.head_repo, a.base_repo)
+        emit(res, a.out)
+        return 0 if res["ok"] else 1
+    if a.cmd == "ledger-check":
+        res = check_ledger_append_only(a.base)
+        emit(res)
+        return 0 if res["ok"] else 1
+    if a.cmd == "comment-body":
+        def load_json(name):
+            try:
+                return json.loads((a.dir / name).read_text())
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                return None
+        sys.stdout.write(comment_body(load_json("gate.json"), load_json("verify.json")) + "\n")
+        return 0
+    if a.cmd == "bump-pr-body":
+        sys.stdout.write(bump_pr_body(json.loads(a.report.read_text())) + "\n")
+        return 0
     if a.cmd == "bump-fc":
         res = bump_fc(a.commit, a.paranoid, a.dry_run, a.allow_toolchain_change)
         emit(res, a.out)

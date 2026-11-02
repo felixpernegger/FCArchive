@@ -13,6 +13,15 @@ Backends:
               with --best-effort; Landlock ABI < 9 cannot restrict pathname UNIX sockets
               and ABI < 10 cannot restrict UDP, which the socket-family filter covers.
   lake        `lake comparator` (Lean >= 4.35), bwrap sandbox.
+
+COMPARATOR_SYSTEMD selects the systemd manager:
+  user    (default) `systemd-run --user`, for a desktop session.
+  system  `sudo -n systemd-run --uid=<us>` plus PrivateNetwork=yes, for CI runners, which have
+          passwordless sudo but no user manager.
+Minimum Landlock ABI is 3: filesystem writes and truncation (ABI 1-3) are what protect the
+results; every network and UNIX-socket path is closed by the socket-family filter regardless of
+ABI, and what ABI 5/6 add (ioctl on devices, signal/abstract-socket scoping) is denial of service
+at worst, which fails closed.
 """
 import argparse
 import ctypes
@@ -27,12 +36,15 @@ from pathlib import Path
 
 BACKEND = "standalone"
 
-ROOT = Path(__file__).resolve().parent.parent
-TOOLS_BIN = ROOT / ".tools" / "bin"
+# Tools come with the code (CODE_ROOT); the project judged is ROOT (FCARCHIVE_ROOT in CI).
+CODE_ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("FCARCHIVE_ROOT") or CODE_ROOT).resolve()
+TOOLS_BIN = CODE_ROOT / ".tools" / "bin"
 ELAN_BIN = Path.home() / ".elan" / "bin"
 PERMITTED_AXIOMS = ["propext", "Quot.sound", "Classical.choice"]
-MIN_LANDLOCK_ABI = 8
+MIN_LANDLOCK_ABI = 3
 DENIED_FAMILIES = "~AF_UNIX AF_INET AF_INET6"
+SYSTEMD_MODE = os.environ.get("COMPARATOR_SYSTEMD", "user")
 
 
 class CannotRun(Exception):
@@ -70,9 +82,16 @@ def sandbox_env() -> dict:
 def systemd_run(cmd: list, env: dict, timeout: int | None = None, **kw) -> subprocess.CompletedProcess:
     if shutil.which("systemd-run") is None:
         raise CannotRun("systemd-run not found")
-    args = ["systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect",
-            f"--property=RestrictAddressFamilies={DENIED_FAMILIES}",
-            f"--working-directory={ROOT}"]
+    if SYSTEMD_MODE == "user":
+        args = ["systemd-run", "--user"]
+    elif SYSTEMD_MODE == "system":
+        args = ["sudo", "-n", "systemd-run", f"--uid={os.getuid()}", f"--gid={os.getgid()}",
+                "--property=PrivateNetwork=yes"]
+    else:
+        raise CannotRun(f"COMPARATOR_SYSTEMD must be user or system, not {SYSTEMD_MODE!r}")
+    args += ["--wait", "--pipe", "--quiet", "--collect",
+             f"--property=RestrictAddressFamilies={DENIED_FAMILIES}",
+             f"--working-directory={ROOT}"]
     if timeout:
         args.append(f"--property=RuntimeMaxSec={timeout}")
     for k, v in env.items():
@@ -85,8 +104,8 @@ def preflight(env: dict) -> None:
     if abi < MIN_LANDLOCK_ABI:
         raise CannotRun(f"Landlock ABI {abi} < {MIN_LANDLOCK_ABI}")
     # Exercise the same stack comparator uses: systemd-run → landrun --best-effort.
-    with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as allowed, \
-         tempfile.TemporaryDirectory(dir=ROOT / ".tools") as denied:
+    with tempfile.TemporaryDirectory(dir=CODE_ROOT / ".tools") as allowed, \
+         tempfile.TemporaryDirectory(dir=CODE_ROOT / ".tools") as denied:
         probe = (
             f"touch {allowed}/ok; touch {denied}/escape; "
             "python3 -I -c 'import socket\n"
@@ -133,7 +152,7 @@ def run_standalone(config: Path, paranoid: bool, timeout: int) -> int:
         cfg["enable_nanoda"] = True
         tool("nanoda_bin")
     cfg.setdefault("enable_nanoda", False)
-    with tempfile.NamedTemporaryFile("w", suffix=".json", dir=ROOT / ".tools", delete=False) as f:
+    with tempfile.NamedTemporaryFile("w", suffix=".json", dir=CODE_ROOT / ".tools", delete=False) as f:
         json.dump(cfg, f)
     try:
         r = systemd_run(["lake", "env", tool("comparator"), f.name], env, timeout=timeout)
