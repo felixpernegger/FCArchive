@@ -29,7 +29,8 @@ upstream repository.
    `FormalConjectures/ErdosProblems/125.lean` → `FCArchive/Solutions/ErdosProblems/125.lean`.
    - It contains the FC-local definitions **copied verbatim** (including `local notation`,
      `set_option`, namespaces, `open`s), plus the solved theorems with proofs, under the **same fully
-     qualified names**.
+     qualified names**. It uses FC's header style (`module`, `public import …`,
+     `@[expose] public section`), so that it elaborates the way the FC file does.
    - It must **not** import its own FC problem module (the names would clash).
    - It may import Mathlib, `FormalConjecturesUtil`, `FormalConjecturesForMathlib`, `FCArchive.Lemmas.*`,
      and any *other* FC problem module that the FC file itself imports (59 FC files do this).
@@ -37,8 +38,9 @@ upstream repository.
    - a `sorryAx` is reachable from the target theorem's *type* through FC-local definitions
      (e.g. `<thm>.answer := sorry` for `@[question value]`). This is checked explicitly at the Lean
      level; don't rely on comparator failing incidentally;
-   - or the theorem is `@[question]` (yes/no) and still `category research open`. It becomes eligible
-     once FC re-tags it `research solved`;
+   - or the theorem has a `@[question]` attribute (either kind) and is still `category research open`.
+     It becomes eligible once FC re-tags it `research solved`;
+   - or an FC-local `axiom` or `opaque` (an uninterpreted unknown) is reachable from the statement;
    - or the FC file contains the deprecated `answer(` (its `answer(sorry) : Prop` elaborates to `True`
      and leaves no trace in the term).
 
@@ -56,12 +58,11 @@ upstream repository.
 | `FCArchive/Solutions/<fc path>.lean` | untrusted | solution modules (invariant 4) |
 | `FCArchive/Lemmas/**.lean` | untrusted | helper lemmas; never import FC problem modules |
 | `entries/<fc path>.toml` | untrusted | metadata: FC module, theorem names, authors, provenance (incl. AI assistance), source link |
-| `FCArchive/Challenges/<fc path>.lean` | trusted, generated | thin challenge modules |
-| `comparator/<fc path>.json` | trusted, generated | comparator configs |
+| `comparator/<fc path>.json` | trusted, generated | comparator configs; `challenge_module` is the FC module itself |
 | `ledger/records/**.json` | trusted, append-only | verification records |
 | `scripts/` | trusted | `fcarchive` CLI (Python 3 stdlib only), comparator wrapper |
-| `tools/` | trusted | pinned external tool versions and install scripts; trusted Lean checks |
-| `tests/` | trusted | negative test suite and fixtures |
+| `tools/` | trusted | `versions.env` pins, `install.sh` (→ `.tools/`), `FCCheck.lean` (`fc_check`) |
+| `tests/` | trusted | `negative.py`, `FCArchiveTest/Cases` (negative solutions), `FCArchiveTest/Fixtures` (stand-in FC files) |
 
 `<fc path>` is relative to `FormalConjectures/` (e.g. `ErdosProblems/125`, `Arxiv/1609.08688/sIncreasingrTuples`).
 Module names quote every component that is not a plain identifier:
@@ -73,21 +74,29 @@ with root module `Archive`.
 ## Commands
 
 ```sh
-lake update                 # only via bump-fc; regenerates lake-manifest.json (trusted)
-lake exe cache get          # Mathlib cache (FC has no cache; FC modules build from source)
-lake build                  # default target: FCArchiveLemmas
-lake build FormalConjecturesUtil
+tools/install.sh                       # Go, landrun, comparator + lean4export (built on our toolchain), nanoda
+lake exe cache get                     # Mathlib cache (FC has no cache; FC modules build from source)
+lake build fc_check                    # trusted Lean-level checker
+scripts/fcarchive validate [ENTRY...]  # static + Lean-level checks (no untrusted code is built)
+scripts/fcarchive verify [--paranoid] [ENTRY...]   # validate, then comparator; JSON on stdout
+scripts/fcarchive config ENTRY         # print the generated comparator config
+scripts/comparator CONFIG [--paranoid] # sandboxed comparator; exit 0 accept / 1 reject / 2 cannot run
+tests/negative.py                      # negative suite; every case must be rejected
 ```
 
-Planned (M2/M3): `scripts/fcarchive {scaffold,generate,validate,verify,ledger-record,bump-fc}` and
-`scripts/comparator` (wrapper; backend = standalone comparator on 4.33.x, later `lake comparator`).
+`lake update` is only ever run through `bump-fc` (M3); it rewrites the trusted manifest.
+Planned for M3: `scaffold`, `generate`, `ledger-record`, `bump-fc`, and `validate --base`.
 
 ## Tool pins
 
 - Lean `v4.33.1` (= FC's `lean-toolchain`). Mathlib via FC's manifest (`v4.33.1`, `0df444a3…`).
 - FC `7bdc4a42f24c0316f81c73b26121794b2bed96a3` (main, 2026-11-02).
-- Comparator route A: `leanprover/comparator` `v4.33.0`, `leanprover/lean4export` `v4.33.0`,
-  `Zouuup/landrun` at a pinned commit. Pins will live in `tools/`.
+- Comparator route A, pinned in `tools/versions.env`: `leanprover/comparator` `v4.33.0` and
+  `leanprover/lean4export` `v4.33.0` (both rebuilt on 4.33.1), `Zouuup/landrun` `ec104f6e`,
+  Go `1.27.3` (sha256-checked), nanoda `8de7e0c4` (master; v0.3.2 cannot parse export format 3.1.0).
+- `scripts/comparator` fails closed: Landlock ABI ≥ 8, a live sandbox probe (write outside the
+  allowed path must fail), and `systemd-run --user` with `RestrictAddressFamilies=~AF_UNIX AF_INET
+  AF_INET6`, which covers what ABI 8 cannot restrict (pathname UNIX sockets, UDP).
 - **Never pass `--inadvisably-no-sandbox`** (lake comparator) or a fake landrun outside local trusted
   development, and never in CI.
 

@@ -8,17 +8,20 @@ accepted by the kernel(s). FC is read-only for us. The invariants are listed in 
 ## Flow
 
 ```
-FC @ pin ──(generate)──▶ FCArchive/Challenges/<p>.lean  +  comparator/<p>.json      [trusted]
-                                   │                               │
-entries/<p>.toml ─(validate)─┐     │                               │
-FCArchive/Solutions/<p>.lean ┴──▶ comparator (sandboxed build+export, kernel replay) ──▶ result JSON
+entries/<p>.toml ──(generate)──▶ comparator/<p>.json   [trusted; challenge_module = FC module]
+        │                                 │
+        ├──(validate: schema, fc_check, imports)
+        ▼                                 ▼
+FCArchive/Solutions/<p>.lean ──▶ comparator (sandboxed build+export, kernel replay) ──▶ result JSON
                                                                                    │
                                                           (main only) ledger-record ─▶ ledger/records/
 ```
 
-1. **Challenge.** A generated module that does nothing but import the FC problem module, unless M2
-   shows comparator must be pointed at the FC module directly. The statement therefore comes from FC
-   and from nowhere else.
+1. **Challenge.** `challenge_module` is the FC problem module itself, e.g.
+   `FormalConjectures.Wikipedia.CarmichaelTotient`, built from the pinned FC package. The statement
+   therefore comes from FC and from nowhere else. M2 showed that a thin wrapper module works equally
+   well (`docs/VERIFICATION.md`), but it adds a trusted file without adding any guarantee, so there
+   are no `FCArchive/Challenges/` files.
 2. **Solution.** It mirrors the FC file: verbatim FC-local definitions plus proofs, under the same
    names. Comparator checks that every declaration the statement depends on is identical in both
    environments, so a changed definition or statement is a mismatch.
@@ -97,6 +100,8 @@ These results are written as new ledger records.
 
 ## Deviations from the original brief
 - The root is `FCArchive/` rather than `Archive/`, because Mathlib defines a library `Archive`.
+- There are no generated challenge modules: `challenge_module` names the FC module directly (M2).
+- The core of `validate`/`verify` landed in M2, because the negative suite needs entry-level checks.
 - Comparator route A (standalone, Lean 4.33.1) for now, since FC is below 4.35. See `docs/RECON.md` §3.
 - The "answer placeholder" is defined against FC's current `@[question]` mechanism; `answer()` is
   deprecated. See `docs/RECON.md` §2.
