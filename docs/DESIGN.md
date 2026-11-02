@@ -36,10 +36,16 @@ FCArchive/Solutions/<p>.lean ──▶ comparator (sandboxed build+export, kerne
 ## Trust boundary (invariant 3)
 The allowlist of untrusted paths is `FCArchive/Solutions/**.lean`, `FCArchive/Lemmas/**.lean` and
 `entries/**.toml`. Anything else is trusted. It is enforced three ways:
-- **CI check** (`fcarchive validate --base <base sha>`): reports every non-allowlisted path a PR
-  touches, and fails unless the PR comes from a maintainer. The exact signal is decided in M4, either
-  author association or the bot that opens bump PRs. Regenerating the challenges and configs must
-  give a zero diff.
+- **CI check** (`fcarchive validate --base <base sha>`): fails on every non-allowlisted path a PR
+  touches, unless the change is a maintainer's (`--allow-trusted`; the signal is decided in M4).
+  Further rules:
+  - Untrusted files must be regular files: symlinks and submodules are rejected.
+  - Deleting an entry or solution is a maintainer action.
+  - Generated `comparator/**` files may change only if they are byte-identical to what `generate`
+    produces from the entries.
+  - `ledger/**` is never touched by a PR; only the main-branch workflow appends records.
+  - **CI runs the base revision's `scripts/` and `tools/` against the PR tree**, so a PR cannot
+    change the checker that judges it.
 - **CODEOWNERS:** `* @maintainers` plus explicit lines for the trusted directories. Untrusted paths
   get no owner, so they don't require maintainer review for the ownership check, but still need the
   required status checks.
@@ -63,7 +69,9 @@ calls landrun with `--best-effort`. When FC reaches Lean ≥ 4.35, the wrapper s
 AppArmor profile, the sysctl, or a setuid bwrap.
 
 ## Entries
-`entries/<p>.toml`, one per FC file (draft schema, finalised in M3):
+`entries/<p>.toml`, one per FC file. Unknown keys are rejected. `fc_module` must equal the
+path-derived module, `theorems` is non-empty with no duplicates, `authors` is non-empty and each
+author has a `name`, and `ai_assistance` is one of the listed values. `scaffold DECL` writes it.
 
 ```toml
 fc_module = "FormalConjectures.ErdosProblems.«125»"   # must equal the path-derived module
@@ -82,26 +90,72 @@ notes         = ""
 
 ## Ledger (invariant 7)
 One JSON file per record: `ledger/records/<YYYY-MM>/<timestamp>-<slug>-<archive sha7>.json`.
-Using one file per record avoids merge conflicts and makes "append-only" checkable: CI rejects any
-diff under `ledger/` whose status is not `A` (added). A record holds the entry, FC declarations, FC
-commit, archive commit, toolchain, kernels, result (`ok`, `rejected`, `stale`, `needs-repair`,
-`superseded`), timestamp, statement fingerprint, and `supersedes` (the previous record id). An entry's
-current status is that of its latest record.
+Files are created exclusively and never overwritten. Using one file per record avoids merge
+conflicts and makes "append-only" checkable: `validate --base` rejects any change under `ledger/`
+other than an added, well-formed record whose file name equals its id.
+
+A record (schema 1) holds:
+- `id`, `entry`, `fc_module`, `declarations` and `fc_commit`;
+- `archive_commit` and `archive_dirty`;
+- `lean_toolchain`, `kernels` (with versions) and `backend` (comparator, lean4export, landrun revs);
+- `result`, `reasons` and `timestamp`;
+- `statement_fingerprint` (placeholder: sha256 of the FC source file);
+- `supersedes`.
+
+`result` is one of:
+- `ok`
+- `rejected`: never accepted.
+- `stale`: FC's statement or definitions moved; detected from comparator's mismatch messages or a
+  failed `fc_check`.
+- `needs-repair`: previously accepted, the statement is unchanged, and the proof broke.
+- `superseded`: also written automatically when an entry file disappears.
+- `error`: infrastructure; says nothing about the proof.
+
+An entry's current status is the head of its `supersedes` chain. Timestamps are verification times,
+so they only break ties.
+
+`ledger-record` refuses a dirty tree, and refuses results that weren't produced at `HEAD`.
+`ledger-mark` appends manual `stale`, `needs-repair` or `superseded` records.
 
 ## FC bumps
-`bump-fc <commit>` updates the pin (lakefile + manifest), regenerates challenges and configs, finds
-the entries whose FC file changed between the old and new pin, re-verifies only those, and classifies
-each one:
-- `ok`: still accepted.
-- `stale`: the FC statement or definitions changed and the old solution no longer matches.
-- `needs-repair`: the statement is unchanged but the proof broke, e.g. Mathlib drift.
+`bump-fc <commit>` resolves the commit in a blob-less mirror of FC's `main`, fetched from the
+official URL, and refuses anything not reachable from `main`. It then diffs the old and new pins and
+selects the affected entries:
+- those whose FC file, or any FC problem module that file imports, changed;
+- **all entries** if FC's `lean-toolchain`, `lake-manifest.json`, lakefile, `FormalConjecturesUtil`
+  or `FormalConjecturesForMathlib` changed, since any statement or proof can depend on those. This
+  goes beyond the brief's "entries whose FC file changed", which would miss Util/Mathlib-driven breakage.
 
-These results are written as new ledger records.
+Next it rewrites the pin, runs `lake update formal_conjectures`, rebuilds `fc_check`, re-runs
+`check-pin`, and re-verifies only the affected entries. Each one is classified `ok`, `stale` or
+`needs-repair`. The PR shows this report; the main-branch workflow writes the ledger records after
+merge.
+
+It fails closed in two cases:
+- **A toolchain change** needs `--allow-toolchain-change`, after a maintainer has updated
+  `tools/versions.env`, or switched `scripts/comparator` to `lake comparator` at Lean ≥ 4.35.
+- **`fc_check` no longer builds** against the new FC. The checker reads FC's attribute extensions
+  (`categoryExt`, `questionExt`), so a change to FC's attribute API has to be adapted to first. This
+  happened in testing when bumping back to before FC introduced `@[question]`.
+
+Tested on real FC history (2026-11-02):
+- `7bdc4a42 → f5f23b44` (pre-`question`): refused, `fc_check` does not build.
+- `f5f23b44 → 7bdc4a42`: both entries `ok`, and the manifest came out byte-identical to the committed one.
+- `c77fdd44 → 7bdc4a42` with an extra entry for `WrittenOnTheWallII.Test.petersen_max_deg`, which
+  was accepted at `c77fdd44`: FC redefined `PetersenGraph`, and the entry was classified `stale`
+  ("theorem statement do not match").
+
+No real `needs-repair` case exists in that history (same toolchain and Mathlib); it is unit-tested only.
 
 ## Deviations from the original brief
 - The root is `FCArchive/` rather than `Archive/`, because Mathlib defines a library `Archive`.
 - There are no generated challenge modules: `challenge_module` names the FC module directly (M2).
 - The core of `validate`/`verify` landed in M2, because the negative suite needs entry-level checks.
+- `bump-fc` re-verifies all entries when FC's Util, ForMathlib, manifest or toolchain change, not only
+  entries whose FC file changed.
+- `scaffold` copies the FC file verbatim, including FC's own proofs and the `sorry`s of non-target
+  theorems, and does no textual surgery. Non-target `sorry`s are harmless: comparator checks only the
+  targets, and a target whose proof uses a sorried lemma fails on `sorryAx`.
 - Comparator route A (standalone, Lean 4.33.1) for now, since FC is below 4.35. See `docs/RECON.md` §3.
 - The "answer placeholder" is defined against FC's current `@[question]` mechanism; `answer()` is
   deprecated. See `docs/RECON.md` §2.

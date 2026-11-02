@@ -10,7 +10,8 @@ upstream repository.
 
 ## Invariants (do not weaken; stop and ask if reality conflicts)
 
-1. **No statements of our own.** Challenges are generated from FC at the pinned commit. An entry
+1. **No statements of our own.** The challenge is the FC module at the pinned commit itself
+   (`challenge_module` in the generated config); the archive contains no statement files. An entry
    naming a declaration that does not exist in the pinned FC must fail.
 2. **FC pin.** FC is a Lake dependency pinned to a commit reachable from `main` of
    `https://github.com/google-deepmind/formal-conjectures`. Never a fork. CI validates the URL in
@@ -21,7 +22,7 @@ upstream repository.
    - `entries/**.toml`
 
    Everything else is trusted (allowlist, so new paths default to trusted): `lakefile.toml`,
-   `lake-manifest.json`, `lean-toolchain`, `FCArchive/Challenges/**`, `comparator/**`, `ledger/**`,
+   `lake-manifest.json`, `lean-toolchain`, `comparator/**` (generated), `ledger/**`,
    `scripts/**`, `tools/**`, `tests/**`, `.github/**`, docs. Trusted files are produced by tooling or
    changed only by maintainers. This is enforced by CI (`validate --base <ref>`), CODEOWNERS and
    branch protection.
@@ -81,15 +82,30 @@ with root module `Archive`.
 tools/install.sh                       # Go, landrun, comparator + lean4export (built on our toolchain), nanoda
 lake exe cache get                     # Mathlib cache (FC has no cache; FC modules build from source)
 lake build fc_check                    # trusted Lean-level checker
-scripts/fcarchive validate [ENTRY...]  # static + Lean-level checks (no untrusted code is built)
-scripts/fcarchive verify [--paranoid] [ENTRY...]   # validate, then comparator; JSON on stdout
-scripts/fcarchive config ENTRY         # print the generated comparator config
+
+scripts/fcarchive scaffold DECL --author NAME [--github U] [--ai none|assisted|generated]
+                                       # entry + verbatim FC copy as solution + config; refuses ineligible DECL
+scripts/fcarchive generate [--check]   # comparator/ from entries/; --check = report drift only
+scripts/fcarchive validate [ENTRY...] [--base REF [--allow-trusted]]
+                                       # entries; with --base also trusted paths, ledger, generated, consistency
+scripts/fcarchive changed --base REF   # entries affected by changes since REF
+scripts/fcarchive verify [--paranoid] [ENTRY...] [--out F]   # validate + comparator; JSON results
+scripts/fcarchive ledger-record F      # append records for `verify --out F` (clean tree, results from HEAD)
+scripts/fcarchive ledger-mark ENTRY --status stale|needs-repair|superseded --note TEXT [--by ENTRY]
+scripts/fcarchive check-pin [--rev R]  # official URL, reachable from FC main, manifest + toolchain = FC's
+scripts/fcarchive bump-fc COMMIT [--dry-run] [--paranoid] [--allow-toolchain-change]
 scripts/comparator CONFIG [--paranoid] # sandboxed comparator; exit 0 accept / 1 reject / 2 cannot run
-tests/negative.py                      # negative suite; every case rejected (bar documented accepts)
+
+python3 -I tests/test_fcarchive.py     # unit tests (fast; one network fetch of FC main)
+tests/negative.py                      # negative suite (~12 min); every case rejected bar documented accepts
 ```
 
-`lake update` is only ever run through `bump-fc` (M3); it rewrites the trusted manifest.
-Planned for M3: `scaffold`, `generate`, `ledger-record`, `bump-fc`, and `validate --base`.
+`lake update` is only ever run through `bump-fc`; it rewrites the trusted manifest.
+
+Results: `ok`, `rejected` (never accepted), `stale` (FC's statement or definitions moved away from the
+solution), `needs-repair` (statement unchanged, proof broke), `superseded`, `error` (infrastructure;
+never a verdict about the proof). Generated configs may change in a PR only if they equal regeneration.
+In CI, run the *base* revision's `scripts/` against the PR tree, never the PR's own scripts.
 
 ## Tool pins
 
