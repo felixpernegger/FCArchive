@@ -83,7 +83,7 @@ own token would not trigger the `PR` workflow, so it would get no required check
 |---|---|---|---|
 | `PR` | `pull_request` | read-only | `gate` (base code: trusted paths, allowlist, schema, FC pin); `verify` (comparator `--paranoid` on changed entries); uploads `results-*` |
 | `PR results` | `workflow_run` of `PR` | `pull-requests: write` | Default-branch code reads the artifact as data, confirms the PR's head equals the run's head, then posts or updates one comment |
-| `main` | push to `main` | `contents: write` | Verifies affected entries, writes ledger records, pushes **only** the `ledger` branch (credentials only in that last step) |
+| `main` | push to `main`; manual "Run workflow" (re-verifies **all** entries; main only) | `contents: write` | Verifies affected entries, writes ledger records, pushes **only** the `ledger` branch (credentials only in that last step) |
 | `ledger guard` | daily, after `main`, manual | read-only | Whole `ledger` history: linear, only additions of well-formed records |
 | `bump` | daily 05:17 UTC, manual | App token, last step only | `bump-fc` to FC main, re-verify, open a PR in this repo |
 
