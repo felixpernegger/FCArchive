@@ -16,12 +16,15 @@ Create the `ledger` branch **before** the first push to `main`, because the main
 
 ## 2. Actions settings (Settings → Actions → General)
 
-- **Actions permissions:** allow only the actions the workflows use:
-  `actions/checkout`, `actions/cache`, `actions/upload-artifact`, `actions/download-artifact`,
-  `actions/create-github-app-token`. Turn on **"Require actions to be pinned to a full-length
-  commit SHA"**; all workflows already pin by SHA.
-- **Fork pull request workflows:** require approval for **all external contributors**. PR jobs run
-  untrusted Lean inside comparator's sandbox; approval stops drive-by resource abuse.
+- **Actions permissions:** "Allow <owner>, and select non-<owner>, actions", with both "created by
+  GitHub" and "Marketplace verified creators" **unticked**, and this list:
+  `actions/checkout@*, actions/cache/*, actions/upload-artifact@*, actions/download-artifact@*,
+  actions/create-github-app-token@*`. `actions/cache/*` covers the `restore` and `save` sub-actions.
+  Turn on **"Require actions to be pinned to a full-length commit SHA"**; all workflows already pin by SHA.
+- **Fork pull request workflows:** while the repository is **private**, GitHub doesn't run workflows
+  for fork PRs at all (and the approval setting doesn't apply). When it goes public, require approval
+  for **all external contributors**: PR jobs run untrusted Lean inside comparator's sandbox, and
+  approval stops drive-by resource abuse.
 - **Workflow permissions:** "Read repository contents and packages permissions", and leave
   "Allow GitHub Actions to create and approve pull requests" **off**. Workflows that need more
   request it explicitly: `main.yml` asks for `contents: write`, `pr-results.yml` for
@@ -29,11 +32,13 @@ Create the `ledger` branch **before** the first push to `main`, because the main
 
 ## 3. Rulesets (Settings → Rules → Rulesets)
 
-**`main`** (target: default branch):
-- Require a pull request before merging, with 1 approval, review from Code Owners, stale approvals
-  dismissed on new pushes, and approval of the most recent push.
-- Require status checks: **`gate`** and **`verify`**, both from the `PR` workflow. Require branches
-  to be up to date.
+**`main`** (target: default branch), as configured on 2026-11-02:
+- Require a pull request before merging, with **0** required approvals. With a single maintainer,
+  GitHub never lets a PR's author approve their own PR, so requiring an approval (or a Code Owner
+  review) would block every maintainer and bump PR. Merging a contributor PR is the review. When a
+  second maintainer joins, raise this to 1 approval plus Code Owner review.
+- Require status checks: **`gate`** and **`verify`** (added manually), with branches required to be
+  up to date. Don't add `verify and record`: that's the `main` workflow's job and never runs on PRs.
 - Block force pushes. Restrict deletions. Require linear history.
 - **No bypass actors.** No bot ever writes to `main`; the ledger lives on its own branch.
 
@@ -78,7 +83,7 @@ own token would not trigger the `PR` workflow, so it would get no required check
 |---|---|---|---|
 | `PR` | `pull_request` | read-only | `gate` (base code: trusted paths, allowlist, schema, FC pin); `verify` (comparator `--paranoid` on changed entries); uploads `results-*` |
 | `PR results` | `workflow_run` of `PR` | `pull-requests: write` | Default-branch code reads the artifact as data, confirms the PR's head equals the run's head, then posts or updates one comment |
-| `main` | push to `main` | `contents: write` | Verifies affected entries, writes ledger records, pushes **only** the `ledger` branch (credentials only in that last step) |
+| `main` | push to `main`; manual "Run workflow" (re-verifies **all** entries; main only) | `contents: write` | Verifies affected entries, writes ledger records, pushes **only** the `ledger` branch (credentials only in that last step) |
 | `ledger guard` | daily, after `main`, manual | read-only | Whole `ledger` history: linear, only additions of well-formed records |
 | `bump` | daily 05:17 UTC, manual | App token, last step only | `bump-fc` to FC main, re-verify, open a PR in this repo |
 

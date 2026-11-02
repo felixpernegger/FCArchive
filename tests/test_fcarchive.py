@@ -109,7 +109,7 @@ class Repo(unittest.TestCase):
     """Each test gets a fresh clone (scripts from the working tree, committed as the base)."""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="fcarchive-test-", dir=REPO / ".scratch"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="fcarchive-test-"))
         self.root = self.tmp / "repo"
         sh("git", "clone", "-q", "--local", str(REPO), str(self.root), cwd=REPO)
         for rel in ("scripts/fcarchive.py", "scripts/comparator", ".gitignore"):
@@ -118,7 +118,14 @@ class Repo(unittest.TestCase):
         sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "test base", "--allow-empty",
            cwd=self.root)
         self.base = sh("git", "rev-parse", "HEAD", cwd=self.root).strip()
-        sh("git", "worktree", "add", "-q", "-b", "ledger", "ledger", "origin/ledger", cwd=self.root)
+        try:
+            sh("git", "worktree", "add", "-q", "-b", "ledger", "ledger", "origin/ledger", cwd=self.root)
+        except subprocess.CalledProcessError:
+            # Shallow single-branch checkouts (CI) have no ledger branch: start one, as the bootstrap did.
+            sh("git", "worktree", "add", "-q", "--orphan", "-b", "ledger", "ledger", cwd=self.root)
+            (self.root / "ledger" / "README.md").write_text("test ledger\n")
+            sh("git", "add", "README.md", cwd=self.root / "ledger")
+            sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "root", cwd=self.root / "ledger")
         self.ledger_base = sh("git", "rev-parse", "HEAD", cwd=self.root / "ledger").strip()
         self.fa = load(self.root)
 
@@ -363,7 +370,7 @@ class Pin(unittest.TestCase):
         cls.mirror = fa.FCMirror().fetch()
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="fcarchive-pin-", dir=REPO / ".scratch"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="fcarchive-pin-"))
         for name in ("lakefile.toml", "lake-manifest.json", "lean-toolchain"):
             shutil.copy2(REPO / name, self.tmp / name)
         self.saved = (fa.LAKEFILE, fa.MANIFEST, fa.TOOLCHAIN, fa.FC_PKG)

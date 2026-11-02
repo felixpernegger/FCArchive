@@ -8,6 +8,11 @@
 set -euo pipefail
 job=${1:?job}; TREE=$(cd "${2:?tree}" && pwd)
 CODE=$(cd "$(dirname "$0")/../.." && pwd)
+if [ "$job" = record ]; then  # resolve OUT before cd: a relative OUT must not land inside the tree
+  OUT=$(realpath -m "${3:?out}")
+  case "$OUT/" in "$TREE"/*) echo "OUT must be outside the tree" >&2; exit 2 ;; esac
+  mkdir -p "$OUT"
+fi
 export FCARCHIVE_ROOT="$TREE"
 fca() { python3 -I "$CODE/scripts/fcarchive.py" "$@"; }
 cd "$TREE"
@@ -15,7 +20,6 @@ cd "$TREE"
 
 case "$job" in
 record)
-  OUT=${3:?out}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
   fca check-pin > "$OUT/pin.json" || { cat "$OUT/pin.json"; exit 1; }
   fca ledger-history > "$OUT/ledger-history.json" || { cat "$OUT/ledger-history.json"; exit 1; }
   before=${BEFORE_SHA:-}
@@ -30,6 +34,13 @@ record)
   else
     fca verify --paranoid --out "$OUT/verify.json" "${entries[@]}" > /dev/null || vstatus=1
   fi
+  # Show the verdicts (and, for failures, why) in the job log before anything else can fail.
+  python3 -I -c 'import json,sys
+for r in json.load(open(sys.argv[1]))["results"]:
+    print(r["entry"], r["result"], sep=" | ")
+    if r["result"] != "ok":
+        for x in r["reasons"] + r.get("comparator_log_tail", [])[-25:]: print("    " + x)
+' "$OUT/verify.json"
   fca ledger-record "$OUT/verify.json" | tee "$OUT/ledger.json"
   if [ -n "$(git -C ledger status --porcelain)" ]; then
     fca ledger-check --base "$(git -C ledger rev-parse HEAD)" > "$OUT/ledger-check.json" \
@@ -39,9 +50,6 @@ record)
         -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
         commit -qm "ledger: records for $(git rev-parse --short=12 HEAD)"
   fi
-  python3 -I -c 'import json,sys
-for r in json.load(open(sys.argv[1]))["results"]: print(r["entry"], r["result"], sep=" | ")
-' "$OUT/verify.json"
   exit $vstatus
   ;;
 push)

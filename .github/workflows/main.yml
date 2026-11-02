@@ -6,6 +6,8 @@ name: main
 on:
   push:
     branches: [main]
+  # Manual run: re-verify *every* entry (no `before` commit) and record the results.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -20,6 +22,8 @@ env:
 jobs:
   verify-and-record:
     name: verify and record
+    # A manual run can be started on any branch; only main's commits may be recorded.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
