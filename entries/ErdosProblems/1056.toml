@@ -1,0 +1,11 @@
+fc_module = "FormalConjectures.ErdosProblems.«1056»"
+theorems = ["Erdos1056.erdos_1056.variants.k2", "Erdos1056.erdos_1056.variants.k3"]
+source = "https://github.com/google-deepmind/formal-conjectures/blob/7bdc4a42f24c0316f81c73b26121794b2bed96a3/FormalConjectures/ErdosProblems/1056.lean"
+
+[[authors]]
+name = "The Formal Conjectures Authors"
+
+[provenance]
+ai_assistance = "none"
+ai_tools = []
+notes = "Proofs are FC's own (regression entry for numeric module names and multi-theorem entries)."
