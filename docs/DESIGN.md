@@ -117,8 +117,10 @@ notes         = ""
 The ledger is the **`ledger` branch**, an orphan branch checked out as a worktree at `ledger/`
 (gitignored on main). It lives there so that `main` can be protected with no bypass at all: the
 main-branch workflow pushes records to `ledger` with the built-in token and never writes to `main`.
-The `ledger` ruleset blocks force-pushes and deletion, and the `ledger guard` workflow checks every
-push. The bootstrap records were *moved* there in M4; they are also still in `main`'s history.
+The `ledger` ruleset blocks force-pushes and deletion. `ledger-history` checks the whole branch:
+linear history, root commit = README + records, every later commit only adds well-formed records. It
+runs in every `main` run before appending, and daily from `main`. A push-triggered guard on `ledger`
+would never fire: GitHub reads push workflows from the pushed branch, and that branch holds no workflows. The bootstrap records were *moved* there in M4; they are also still in `main`'s history.
 
 One JSON file per record: `records/<YYYY-MM>/<timestamp>-<slug>-<archive sha7>.json` on that branch.
 Files are created exclusively and never overwritten. Using one file per record avoids merge

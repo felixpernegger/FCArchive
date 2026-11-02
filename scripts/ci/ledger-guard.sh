@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Push to the ledger branch: history only grows, and only by well-formed new records.
+# The ledger branch's whole history is linear, append-only and well-formed.
+# Runs from main (schedule / after each main run): push-triggered workflows would be read from the
+# ledger branch itself, which holds no workflows.
 #
-# Usage: scripts/ci/ledger-guard.sh BEFORE    (run in a main checkout with the ledger branch at ledger/)
+# Usage: scripts/ci/ledger-guard.sh TREE    (TREE: main checkout with the ledger branch at TREE/ledger)
 set -euo pipefail
-before=${1:?before}
+TREE=$(cd "${1:?tree}" && pwd)
 CODE=$(cd "$(dirname "$0")/../.." && pwd)
-cd "$CODE"
-if [[ "$before" =~ ^0+$ ]]; then echo "new ledger branch"; exit 0; fi
-git -C ledger merge-base --is-ancestor "$before" HEAD || { echo "ledger history was rewritten" >&2; exit 1; }
-python3 -I scripts/fcarchive.py ledger-check --base "$before"
+FCARCHIVE_ROOT="$TREE" python3 -I "$CODE/scripts/fcarchive.py" ledger-history

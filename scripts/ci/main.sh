@@ -17,6 +17,7 @@ case "$job" in
 record)
   OUT=${3:?out}; mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
   fca check-pin > "$OUT/pin.json" || { cat "$OUT/pin.json"; exit 1; }
+  fca ledger-history > "$OUT/ledger-history.json" || { cat "$OUT/ledger-history.json"; exit 1; }
   before=${BEFORE_SHA:-}
   if [[ -n "$before" && ! "$before" =~ ^0+$ ]] && git merge-base --is-ancestor "$before" HEAD 2>/dev/null; then
     mapfile -t entries < <(fca changed --base "$before" | python3 -I -c 'import json,sys; print(*json.load(sys.stdin)["entries"], sep="\n")' | sed '/^$/d')

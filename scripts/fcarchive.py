@@ -14,6 +14,7 @@ Commands:
   config ENTRY            print the comparator config generated for an entry
   ci-gate ...             PR gate: trusted paths (maintainer allowlist read from base), schema, consistency
   ledger-check --base R   the ledger branch only gained well-formed records since R
+  ledger-history          the whole ledger branch is linear, append-only and well-formed
   comment-body DIR        PR comment markdown from a (untrusted) results artifact
   bump-pr-body REPORT     PR description for a bump-fc report
 
@@ -566,6 +567,59 @@ def check_ledger_append_only(base: str, repo: Path | None = None) -> dict:
             except (OSError, json.JSONDecodeError) as e:
                 violations.append(f"{c.path}: unreadable record: {e}")
     return {"ok": not violations, "violations": violations}
+
+
+def check_ledger_history(repo: Path | None = None) -> dict:
+    """Invariant 7 over the whole `ledger` branch: linear history; the root commit adds only README.md
+    and records; every later commit only adds well-formed record files. Push-triggered workflows are
+    read from the pushed branch, which holds no workflows, so this runs from main instead."""
+    repo = repo or LEDGER_REPO
+    if not (repo / ".git").exists():
+        return {"ok": False, "violations": [f"{repo} is not a checkout of the ledger branch"]}
+    violations, ids = [], set()
+
+    def check_record(commit: str, path: str) -> None:
+        try:
+            rec = json.loads(git("show", f"{commit}:{path}", cwd=repo))
+        except (RepoError, json.JSONDecodeError) as e:
+            violations.append(f"{commit[:12]} {path}: unreadable record: {e}")
+            return
+        missing = LEDGER_FIELDS - rec.keys()
+        if missing:
+            violations.append(f"{commit[:12]} {path}: missing fields {sorted(missing)}")
+        elif Path(path).stem != rec["id"] or rec["id"] in ids:
+            violations.append(f"{commit[:12]} {path}: id {rec['id']!r} mismatched or duplicated")
+        else:
+            ids.add(rec["id"])
+
+    commits = git("rev-list", "--reverse", "--topo-order", "HEAD", cwd=repo).split()
+    for c in commits:
+        parents = git("rev-list", "--parents", "-n", "1", c, cwd=repo).split()[1:]
+        if len(parents) > 1:
+            violations.append(f"{c[:12]}: merge commits are not allowed in the ledger")
+            continue
+        if not parents:
+            for line in git("ls-tree", "-r", c, cwd=repo).splitlines():
+                meta, path = line.split("\t", 1)
+                mode = meta.split()[0]
+                if path == "README.md":
+                    continue
+                if not _RECORD_PATH.fullmatch(path) or mode != "100644":
+                    violations.append(f"{c[:12]} (root): unexpected file {path}")
+                else:
+                    check_record(c, path)
+            continue
+        for change in git("diff", "--raw", "--no-renames", parents[0], c, cwd=repo).splitlines():
+            meta, path = change.split("\t", 1)
+            parts = meta.lstrip(":").split()
+            status, mode = parts[4][0], parts[1]
+            if status != "A":
+                violations.append(f"{c[:12]} {path}: ledger files may only be added (status {status})")
+            elif not _RECORD_PATH.fullmatch(path) or mode != "100644":
+                violations.append(f"{c[:12]} {path}: unexpected file in the ledger")
+            else:
+                check_record(c, path)
+    return {"ok": not violations, "commits": len(commits), "records": len(ids), "violations": violations}
 
 
 def check_consistency() -> dict:
@@ -1178,6 +1232,7 @@ def main(argv: list[str] | None = None) -> int:
     gt.add_argument("--out", type=Path)
     lc = sub.add_parser("ledger-check", help="ledger branch (at ledger/) only gained records since REF")
     lc.add_argument("--base", required=True)
+    sub.add_parser("ledger-history", help="whole ledger branch history is append-only and well-formed")
     cb = sub.add_parser("comment-body", help="render the PR comment from a results artifact directory")
     cb.add_argument("dir", type=Path)
     bb = sub.add_parser("bump-pr-body", help="render the bump PR description from a bump-fc report")
@@ -1270,6 +1325,10 @@ def run(a) -> int:
         return 0 if res["ok"] else 1
     if a.cmd == "ledger-check":
         res = check_ledger_append_only(a.base)
+        emit(res)
+        return 0 if res["ok"] else 1
+    if a.cmd == "ledger-history":
+        res = check_ledger_history()
         emit(res)
         return 0 if res["ok"] else 1
     if a.cmd == "comment-body":

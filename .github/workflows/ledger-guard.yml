@@ -1,10 +1,16 @@
-# Every push to the ledger branch must only add well-formed records (force-pushes and deletion are
-# also blocked by a ruleset; this catches anything that slips past, e.g. a maintainer's manual push).
+# The ledger branch's whole history must be linear, append-only and well-formed.
+# Not triggered by pushes to `ledger`: GitHub reads push-triggered workflows from the pushed branch,
+# and the ledger branch holds only records. So this runs from main: daily, and after each main run.
+# (The main workflow also runs the same check before appending.)
 name: ledger guard
 
 on:
-  push:
-    branches: [ledger]
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_run:
+    workflows: [main]
+    types: [completed]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,12 +30,10 @@ jobs:
       - name: Check out the ledger branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ledger
           path: tree/ledger
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Append-only check
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-        run: tree/scripts/ci/ledger-guard.sh "$BEFORE_SHA"
+      - name: Whole-history append-only check
+        run: tree/scripts/ci/ledger-guard.sh tree

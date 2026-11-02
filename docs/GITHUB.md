@@ -39,9 +39,11 @@ Create the `ledger` branch **before** the first push to `main`, because the main
 
 **`ledger`** (target: branch `ledger`):
 - Block force pushes. Restrict deletions.
-- Leave updates unrestricted: the main workflow pushes with the built-in token. The
-  `ledger guard` workflow checks every push, and that check fails on anything other than new,
-  well-formed records.
+- Leave updates unrestricted: the main workflow pushes with the built-in token.
+- GitHub reads push-triggered workflows from the pushed branch, and `ledger` holds no workflows, so
+  pushes to it trigger nothing. The `ledger-history` check therefore runs from `main` instead: in
+  every `main` run before appending, daily, and after each `main` run (`ledger guard`). It checks the
+  whole history: linear, and only additions of well-formed records.
 
 ## 4. Code owners
 
@@ -77,7 +79,7 @@ own token would not trigger the `PR` workflow, so it would get no required check
 | `PR` | `pull_request` | read-only | `gate` (base code: trusted paths, allowlist, schema, FC pin); `verify` (comparator `--paranoid` on changed entries); uploads `results-*` |
 | `PR results` | `workflow_run` of `PR` | `pull-requests: write` | Default-branch code reads the artifact as data, confirms the PR's head equals the run's head, then posts or updates one comment |
 | `main` | push to `main` | `contents: write` | Verifies affected entries, writes ledger records, pushes **only** the `ledger` branch (credentials only in that last step) |
-| `ledger guard` | push to `ledger` | read-only | History only grows; only new, well-formed records |
+| `ledger guard` | daily, after `main`, manual | read-only | Whole `ledger` history: linear, only additions of well-formed records |
 | `bump` | daily 05:17 UTC, manual | App token, last step only | `bump-fc` to FC main, re-verify, open a PR in this repo |
 
 Required checks for merging: `gate` and `verify`.

@@ -239,6 +239,31 @@ class Repo(unittest.TestCase):
         bad.write_text(json.dumps({"id": "something-else", **{k: None for k in self.fa.LEDGER_FIELDS - {"id"}}}))
         self.assertFalse(ok(base2))  # file name must equal id
 
+    def test_ledger_history(self):
+        lg = self.root / "ledger"
+        hist = lambda: self.fa.check_ledger_history()
+        commit = lambda msg: (sh("git", "add", "-A", cwd=lg),
+                              sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", msg, cwd=lg))
+        self.assertTrue(hist()["ok"], hist())
+        path = self.fa.write_record(self._fake_result())
+        commit("append")
+        self.assertTrue(hist()["ok"], hist())
+        good = sh("git", "rev-parse", "HEAD", cwd=lg).strip()
+        path.write_text(path.read_text().replace('"ok"', '"stale"'))
+        commit("rewrite a record")
+        self.assertTrue(any("may only be added" in v for v in hist()["violations"]), hist())
+        sh("git", "reset", "-q", "--hard", good, cwd=lg)
+        (lg / "notes.txt").write_text("x")
+        commit("stray file")
+        self.assertTrue(any("unexpected file" in v for v in hist()["violations"]), hist())
+        sh("git", "reset", "-q", "--hard", good, cwd=lg)
+        sh("git", "switch", "-q", "-c", "side", cwd=lg)
+        self.fa.write_record(self._fake_result(ts="2026-11-03T00:00:00Z"))
+        commit("side")
+        sh("git", "switch", "-q", "ledger", cwd=lg)
+        sh("git", "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "m", "side", cwd=lg)
+        self.assertTrue(any("merge commits" in v for v in hist()["violations"]), hist())
+
     def _fake_result(self, entry="entries/Wikipedia/CarmichaelTotient.toml", ts="2026-11-02T12:00:00Z"):
         return {"entry": entry, "fc_module": "FormalConjectures.Wikipedia.CarmichaelTotient",
                 "declarations": ["CarmichaelTotient.carmichealTotientFor_odd"], "result": "ok", "ok": True,
