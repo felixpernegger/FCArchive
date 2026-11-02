@@ -1,2 +1,4 @@
 .scratch/
 .lake/
+.tools/
+__pycache__/
