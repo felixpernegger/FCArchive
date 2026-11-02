@@ -295,6 +295,14 @@ def run_fc_check(t: Target, theorems: list[str], r: Report) -> None:
         r.fail("fc_check not built (lake build fc_check)")
         r.data["infrastructure"] = True
         return
+    # fc_check imports the FC module, so its .olean must exist. The module is trusted (pinned FC, or a
+    # test fixture), so building it outside the sandbox is fine; solutions are never built here.
+    b = subprocess.run(["lake", "build", t.fc_module], cwd=ROOT, capture_output=True, text=True)
+    if b.returncode != 0:
+        errs = [l for l in (b.stdout + b.stderr).splitlines() if "error" in l.lower()][:10]
+        r.fail(f"cannot build {t.fc_module}: {errs}")
+        r.data["infrastructure"] = True
+        return
     cmd = ["lake", "env", str(FC_CHECK), "--problem-root", t.problem_root, t.fc_module, *theorems]
     p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     if p.returncode == 2 or not p.stdout.strip():
