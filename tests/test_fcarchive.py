@@ -397,9 +397,64 @@ class Pin(unittest.TestCase):
 
 
 class Scaffold(unittest.TestCase):
+    @unittest.skipUnless(fa.FC_PROBLEMS.exists(), "needs the FC package (lake build)")
     def test_find_declaring_file(self):
         hits = fa.find_fc_files_declaring("CarmichaelTotient.carmichealTotientFor_odd")
         self.assertIn(fa.FC_PROBLEMS / "Wikipedia" / "CarmichaelTotient.lean", hits)
+
+
+class Workflows(unittest.TestCase):
+    """Security policy for .github/workflows (actionlint is not available offline; this is not a YAML
+    validator, only the rules that matter here)."""
+    WF = sorted((REPO / ".github" / "workflows").glob("*.yml"))
+
+    def lines(self, p):
+        return p.read_text().splitlines()
+
+    def test_actions_pinned_by_sha(self):
+        for p in self.WF:
+            for line in self.lines(p):
+                if "uses:" in line:
+                    self.assertRegex(line, r"uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d", f"{p.name}: {line}")
+
+    def test_no_expressions_in_run(self):
+        for p in self.WF:
+            for line in self.lines(p):
+                if line.strip().startswith("run:"):
+                    self.assertNotIn("${{", line, f"{p.name}: pass event data via env, not inline: {line}")
+                    self.assertFalse(line.strip().endswith("|"), f"{p.name}: keep logic in scripts/ci")
+
+    def test_triggers_and_permissions(self):
+        for p in self.WF:
+            text = p.read_text()
+            self.assertNotIn("pull_request_target", text, p.name)
+            self.assertRegex(text, r"(?m)^permissions:", f"{p.name}: top-level permissions required")
+            self.assertNotIn("allow-unsafe-pr-checkout", text, p.name)
+            self.assertNotIn("write-all", text, p.name)
+
+    def test_checkouts_do_not_persist_credentials(self):
+        for p in self.WF:
+            ls = self.lines(p)
+            for i, line in enumerate(ls):
+                if "actions/checkout@" in line:
+                    block = "\n".join(ls[i:i + 8])
+                    self.assertIn("persist-credentials: false", block, f"{p.name}: checkout at line {i + 1}")
+
+    def test_pr_workflows_never_save_caches(self):
+        for name in ("pr.yml", "pr-results.yml"):
+            text = (REPO / ".github" / "workflows" / name).read_text()
+            self.assertNotIn("actions/cache/save", text)
+            self.assertNotRegex(text, r"actions/cache@", "use cache/restore only")
+
+    def test_pr_permissions_read_only(self):
+        text = (REPO / ".github" / "workflows" / "pr.yml").read_text()
+        self.assertRegex(text, r"(?ms)^permissions:\n  contents: read\n\n")
+
+    def test_scripts_referenced_exist(self):
+        import re as _re
+        for p in self.WF:
+            for m in _re.finditer(r"run: (?:base|tree|code)/(scripts/ci/[\w.-]+)", p.read_text()):
+                self.assertTrue(os.access(REPO / m.group(1), os.X_OK), f"{p.name}: {m.group(1)}")
 
 
 if __name__ == "__main__":

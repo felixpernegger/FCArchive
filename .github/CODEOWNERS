@@ -1,0 +1,4 @@
+# Every path needs the maintainer's review. Trusted paths are additionally enforced by the CI gate
+# (scripts/fcarchive.py ci-gate, allowlist in .github/maintainers.json read from the base branch).
+# Keep in sync with .github/maintainers.json.
+*    @felixpernegger

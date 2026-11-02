@@ -1,0 +1,35 @@
+# Every push to the ledger branch must only add well-formed records (force-pushes and deletion are
+# also blocked by a ruleset; this catches anything that slips past, e.g. a maintainer's manual push).
+name: ledger guard
+
+on:
+  push:
+    branches: [ledger]
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out main (code)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: tree
+          persist-credentials: false
+
+      - name: Check out the ledger branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: tree/ledger
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Append-only check
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: tree/scripts/ci/ledger-guard.sh "$BEFORE_SHA"

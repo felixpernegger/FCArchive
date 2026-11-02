@@ -1,0 +1,129 @@
+# Push to main: verify affected entries and append ledger records to the `ledger` branch.
+# main itself never receives bot commits. Credentials exist only in the final push step,
+# after all verification has finished.
+name: main
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ledger
+  cancel-in-progress: false
+
+env:
+  COMPARATOR_SYSTEMD: system
+
+jobs:
+  verify-and-record:
+    name: verify and record
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      # Same layout as the PR workflow (code in base/, data in tree/) so caches are shared.
+      - name: Check out main (data)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tree
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out main (code)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: base
+          persist-credentials: false
+
+      - name: Check out the ledger branch at tree/ledger
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ledger
+          path: tree/ledger
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Restore elan and toolchains
+        id: elan
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: elan-${{ hashFiles('base/tools/versions.env', 'base/lean-toolchain') }}
+
+      - name: Restore comparator tools
+        id: tools
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: base/.tools
+          key: tools-${{ hashFiles('base/tools/versions.env', 'base/tools/install.sh', 'base/lean-toolchain') }}
+
+      - name: Restore Mathlib cache
+        id: mathlib
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/mathlib
+          key: mathlib-${{ hashFiles('tree/lake-manifest.json') }}
+
+      - name: Check the sandbox (fails closed)
+        run: base/scripts/ci/sandbox.sh
+
+      - name: Set up
+        run: base/scripts/ci/setup.sh deps tree
+
+      - name: Restore FC build
+        id: fcbuild
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tree/.lake/packages/formal_conjectures/.lake
+          key: fc-build-${{ hashFiles('tree/lake-manifest.json', 'tree/lean-toolchain') }}
+
+      - name: Build trusted parts and preflight the sandbox
+        run: base/scripts/ci/setup.sh build tree
+
+      # Caches are saved only here, from trusted builds, before any solution is built.
+      - name: Save elan cache
+        if: steps.elan.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.elan
+          key: ${{ steps.elan.outputs.cache-primary-key }}
+      - name: Save tools cache
+        if: steps.tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: base/.tools
+          key: ${{ steps.tools.outputs.cache-primary-key }}
+      - name: Save Mathlib cache
+        if: steps.mathlib.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/mathlib
+          key: ${{ steps.mathlib.outputs.cache-primary-key }}
+      - name: Save FC build cache
+        if: steps.fcbuild.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: tree/.lake/packages/formal_conjectures/.lake
+          key: ${{ steps.fcbuild.outputs.cache-primary-key }}
+
+      - name: Verify and write ledger records (no credentials)
+        id: record
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: base/scripts/ci/main.sh record tree out
+
+      - name: Push the ledger branch
+        if: always() && steps.record.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: base/scripts/ci/main.sh push tree
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: main-results
+          path: out/
+          retention-days: 90

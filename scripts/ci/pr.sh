@@ -21,6 +21,11 @@ gate)
   fca ci-gate --base "$BASE_SHA" --author-id "$AUTHOR_ID" --head-repo "$HEAD_REPO" \
       --base-repo "$BASE_REPO" --out "$OUT/gate.json" > /dev/null || status=1
   fca check-pin > "$OUT/pin.json" || status=1
+  # A maintainer's PR (allowlisted, same-repo branch) may change scripts/tests: run *its* unit tests.
+  # Contributor PRs never get their code executed outside the sandbox.
+  if python3 -I -c 'import json,sys; g=json.load(open(sys.argv[1])); sys.exit(0 if g["maintainer"] and g["same_repo"] else 1)' "$OUT/gate.json"; then
+    python3 -I "$TREE/tests/test_fcarchive.py" 2>&1 | tail -20 || status=1
+  fi
   python3 -I -c 'import json,sys; g=json.load(open(sys.argv[1])); p=json.load(open(sys.argv[2]))
 print("gate:", "ok" if g["ok"] else "FAILED", "| pin:", "ok" if p["ok"] else "FAILED")
 for v in g["trusted_paths"]["violations"] + g["consistency"]["problems"] + p.get("problems", []): print("  -", v)
