@@ -1,0 +1,29 @@
+name = "fc_archive"
+defaultTargets = ["FCArchiveLemmas"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+# Formal Conjectures, pinned to a commit on main of the official repository.
+# Trusted: changed only by `scripts/fcarchive bump-fc`. CI checks URL and reachability.
+[[require]]
+name = "formal_conjectures"
+git = "https://github.com/google-deepmind/formal-conjectures.git"
+rev = "7bdc4a42f24c0316f81c73b26121794b2bed96a3"
+
+# Untrusted: helper lemmas contributed alongside solutions.
+[[lean_lib]]
+name = "FCArchiveLemmas"
+globs = ["FCArchive.Lemmas.+"]
+
+# Untrusted: one solution module per FC file. Never imported together (names clash
+# with the FC modules they mirror), so there is no root module.
+[[lean_lib]]
+name = "FCArchiveSolutions"
+globs = ["FCArchive.Solutions.+"]
+
+# Trusted, generated: thin challenge modules.
+[[lean_lib]]
+name = "FCArchiveChallenges"
+globs = ["FCArchive.Challenges.+"]
