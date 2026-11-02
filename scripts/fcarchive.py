@@ -834,7 +834,12 @@ def latest_record(entry: str) -> dict | None:
 
 
 def previously_ok(entry: str) -> bool:
+    """Was the latest *verdict* `ok`? `error` records (infrastructure) say nothing about the proof,
+    so they are skipped when walking back along the supersedes chain."""
+    by_id = {r.get("id"): r for r in ledger_records() if r.get("entry") == entry}
     rec = latest_record(entry)
+    while rec and rec.get("result") == "error":
+        rec = by_id.get(rec.get("supersedes"))
     return bool(rec and rec.get("result") == "ok")
 
 
