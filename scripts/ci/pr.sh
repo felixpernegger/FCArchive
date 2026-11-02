@@ -24,7 +24,11 @@ gate)
   # A maintainer's PR (allowlisted, same-repo branch) may change scripts/tests: run *its* unit tests.
   # Contributor PRs never get their code executed outside the sandbox.
   if python3 -I -c 'import json,sys; g=json.load(open(sys.argv[1])); sys.exit(0 if g["maintainer"] and g["same_repo"] else 1)' "$OUT/gate.json"; then
-    env -u FCARCHIVE_ROOT python3 -I "$TREE/tests/test_fcarchive.py" 2>&1 | tail -20 || status=1
+    st=0; env -u FCARCHIVE_ROOT python3 -I "$TREE/tests/test_fcarchive.py" > "$OUT/selftest.log" 2>&1 || st=1
+    tail -20 "$OUT/selftest.log"
+    python3 -I -c 'import json,sys; json.dump({"ok": sys.argv[1] == "0", "tail": open(sys.argv[2]).read().splitlines()[-30:]}, open(sys.argv[3], "w"))' \
+      "$st" "$OUT/selftest.log" "$OUT/selftest.json"
+    [ "$st" = 0 ] || status=1
   fi
   python3 -I -c 'import json,sys; g=json.load(open(sys.argv[1])); p=json.load(open(sys.argv[2]))
 print("gate:", "ok" if g["ok"] else "FAILED", "| pin:", "ok" if p["ok"] else "FAILED")

@@ -495,6 +495,7 @@ class Wrapper(unittest.TestCase):
         self.w = SourceFileLoader("comparator_wrapper", str(REPO / "scripts" / "comparator")).load_module()
         self.w.preflight = lambda env: None
         self.w.tool = lambda name: f"/abs/{name}"
+        self.w.lake_bin = lambda: "/abs/lake"  # the gate job has no Lean installed
         self.w.sandbox_env = lambda: {}
         self.cfg = REPO / "comparator" / "Wikipedia" / "CarmichaelTotient.json"
 

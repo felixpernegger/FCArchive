@@ -1125,7 +1125,7 @@ def _fence(text: str, limit: int = 4000) -> str:
     return f"~~~text\n{text}\n~~~"
 
 
-def comment_body(gate: dict | None, verify: dict | None) -> str:
+def comment_body(gate: dict | None, verify: dict | None, selftest: dict | None = None) -> str:
     """Markdown for the PR comment. Everything in the artifact is untrusted data: only enum values
     and pattern-checked entry paths are rendered as markdown, everything else goes in fences."""
     lines = ["<!-- fcarchive-results -->", "## FC archive verification", ""]
@@ -1142,6 +1142,10 @@ def comment_body(gate: dict | None, verify: dict | None) -> str:
                 problems += [f"{r.get('entry')}: {x}" for x in r.get("reasons", []) if isinstance(x, str)]
         if problems:
             lines.append(_fence("\n".join(problems[:50])))
+    if isinstance(selftest, dict):
+        lines.append(f"Maintainer self-tests: **{'passed' if selftest.get('ok') is True else 'FAILED'}**")
+        if selftest.get("ok") is not True:
+            lines.append(_fence("\n".join(x for x in selftest.get("tail", []) if isinstance(x, str))))
     lines.append("")
     results = verify.get("results") if isinstance(verify, dict) else None
     if not isinstance(results, list):
@@ -1437,7 +1441,8 @@ def run(a) -> int:
                 return json.loads((a.dir / name).read_text())
             except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                 return None
-        sys.stdout.write(comment_body(load_json("gate.json"), load_json("verify.json")) + "\n")
+        sys.stdout.write(comment_body(load_json("gate.json"), load_json("verify.json"),
+                                      load_json("selftest.json")) + "\n")
         return 0
     if a.cmd == "bump-pr-body":
         sys.stdout.write(bump_pr_body(json.loads(a.report.read_text())) + "\n")
