@@ -23,7 +23,15 @@ globs = ["FCArchive.Lemmas.+"]
 name = "FCArchiveSolutions"
 globs = ["FCArchive.Solutions.+"]
 
-# Trusted, generated: thin challenge modules.
+# Trusted: negative-test cases and fixtures standing in for FC problem modules.
 [[lean_lib]]
-name = "FCArchiveChallenges"
-globs = ["FCArchive.Challenges.+"]
+name = "FCArchiveTest"
+srcDir = "tests"
+globs = ["FCArchiveTest.+"]
+
+# Trusted: Lean-level checks on FC declarations (invariants 1 and 5). Imports only FC.
+[[lean_exe]]
+name = "fc_check"
+srcDir = "tools"
+root = "FCCheck"
+supportInterpreter = true
