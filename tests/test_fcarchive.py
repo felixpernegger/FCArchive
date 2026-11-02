@@ -19,6 +19,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+os.environ.pop("FCARCHIVE_ROOT", None)  # each test chooses its own root
 
 
 def load(root: Path):
