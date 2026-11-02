@@ -1,0 +1,13 @@
+{
+  "challenge_module": "FormalConjectures.Wikipedia.CarmichaelTotient",
+  "solution_module": "FCArchive.Solutions.Wikipedia.CarmichaelTotient",
+  "theorem_names": [
+    "CarmichaelTotient.carmichealTotientFor_odd"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

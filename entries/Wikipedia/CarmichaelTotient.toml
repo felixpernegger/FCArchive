@@ -1,0 +1,11 @@
+fc_module = "FormalConjectures.Wikipedia.CarmichaelTotient"
+theorems = ["CarmichaelTotient.carmichealTotientFor_odd"]
+source = "https://github.com/google-deepmind/formal-conjectures/blob/7bdc4a42f24c0316f81c73b26121794b2bed96a3/FormalConjectures/Wikipedia/CarmichaelTotient.lean"
+
+[[authors]]
+name = "The Formal Conjectures Authors"
+
+[provenance]
+ai_assistance = "none"
+ai_tools = []
+notes = "Proof copied from FC itself (bootstrap entry for M2)."
