@@ -738,8 +738,12 @@ def ledger_records() -> list[dict]:
 
 
 def latest_record(entry: str) -> dict | None:
+    """Head of the entry's `supersedes` chain: the record no other record supersedes. Timestamps are
+    verification times and need not follow append order, so they only break ties."""
     recs = [r for r in ledger_records() if r.get("entry") == entry]
-    return recs[-1] if recs else None
+    superseded = {r.get("supersedes") for r in recs}
+    heads = [r for r in recs if r.get("id") not in superseded]
+    return heads[-1] if heads else (recs[-1] if recs else None)
 
 
 def previously_ok(entry: str) -> bool:
@@ -952,11 +956,17 @@ def bump_fc(new: str, paranoid: bool, dry_run: bool, allow_toolchain_change: boo
         return {"ok": False, **report, "reasons": ["cannot locate the pinned rev in lakefile.toml"]}
     LAKEFILE.write_text(text.replace(old, new))
     TOOLCHAIN.write_text(new_toolchain + "\n")
-    steps = [["lake", "update", FC_PKG_NAME], ["lake", "build", "fc_check"]]
-    for cmd in steps:
+    steps = [(["lake", "update", FC_PKG_NAME], "lake update failed"),
+             (["lake", "build", "fc_check"],
+              "the trusted checker tools/FCCheck.lean no longer builds against the new FC "
+              "(FC's attribute API changed?); update it before bumping")]
+    for cmd, why in steps:
         p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
         if p.returncode != 0:
-            return {"ok": False, **report, "reasons": [f"{' '.join(cmd)} failed: {p.stderr.strip()[-2000:]}"]}
+            errs = [l for l in (p.stdout + p.stderr).splitlines() if "error" in l.lower()][:20]
+            return {"ok": False, **report, "reasons": [why], "errors": errs,
+                    "note": "lakefile.toml, lean-toolchain and lake-manifest.json are left modified; "
+                            "`git checkout` them to abandon the bump"}
     pin = check_pin(mirror)
     report["pin_check"] = pin
     if not pin["ok"]:

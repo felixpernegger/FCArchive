@@ -216,11 +216,12 @@ class Repo(unittest.TestCase):
                 "timestamp": ts, "statement_fingerprint": {"method": "placeholder", "value": None}}
 
     def test_ledger_records_chain_and_never_overwrite(self):
+        before = self.fa.latest_record("entries/Wikipedia/CarmichaelTotient.toml")
         p1 = self.fa.write_record(self._fake_result())
         p2 = self.fa.write_record(self._fake_result())  # same second and commit: new id, not overwrite
         self.assertNotEqual(p1, p2)
         r1, r2 = json.loads(p1.read_text()), json.loads(p2.read_text())
-        self.assertIsNone(r1["supersedes"])
+        self.assertEqual(r1["supersedes"], before["id"] if before else None)
         self.assertEqual(r2["supersedes"], r1["id"])
         self.assertEqual(p2.stem, r2["id"])
         self.assertEqual(set(r2) - {"note", "superseded_by"}, self.fa.LEDGER_FIELDS)
