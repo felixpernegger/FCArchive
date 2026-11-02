@@ -1,0 +1,6 @@
+{
+  "comment": "Trusted. CI reads this file from the base branch, never from the PR. Match on numeric id (logins can be renamed). scope: all = any trusted path; pin = lakefile.toml, lake-manifest.json, lean-toolchain only.",
+  "maintainers": [
+    {"login": "felixpernegger", "id": 188575194, "scope": "all"}
+  ]
+}
