@@ -109,7 +109,7 @@ class Repo(unittest.TestCase):
     """Each test gets a fresh clone (scripts from the working tree, committed as the base)."""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="fcarchive-test-", dir=REPO / ".scratch"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="fcarchive-test-"))
         self.root = self.tmp / "repo"
         sh("git", "clone", "-q", "--local", str(REPO), str(self.root), cwd=REPO)
         for rel in ("scripts/fcarchive.py", "scripts/comparator", ".gitignore"):
@@ -363,7 +363,7 @@ class Pin(unittest.TestCase):
         cls.mirror = fa.FCMirror().fetch()
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="fcarchive-pin-", dir=REPO / ".scratch"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="fcarchive-pin-"))
         for name in ("lakefile.toml", "lake-manifest.json", "lean-toolchain"):
             shutil.copy2(REPO / name, self.tmp / name)
         self.saved = (fa.LAKEFILE, fa.MANIFEST, fa.TOOLCHAIN, fa.FC_PKG)
