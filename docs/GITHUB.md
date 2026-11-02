@@ -62,20 +62,51 @@ always reads it from the PR's **base** commit, so a PR can't add its own author.
 accepted only from same-repository branches, never from forks. Find an id with
 `gh api users/<login> --jq .id`.
 
-## 6. Bump bot (GitHub App)
+## 6. The archive's GitHub App (`fcarchive-bot`)
 
-The scheduled `bump` workflow opens PRs with a GitHub App token. A PR opened with the workflow's
-own token would not trigger the `PR` workflow, so it would get no required checks.
+One App serves two purposes.
 
-1. Create a GitHub App (Settings → Developer settings → GitHub Apps), for example `fcarchive-bump`.
-   Disable the webhook. Repository permissions: **Contents: read and write**, **Pull requests:
-   read and write**, Metadata: read. Install it on **this repository only**.
-2. Store its client id as the repository **variable** `BUMP_APP_CLIENT_ID`, and a private key as the
-   repository **secret** `BUMP_APP_PRIVATE_KEY`.
-3. Add its bot user to `.github/maintainers.json` with `"scope": "pin"`, so the gate lets it change
-   only `lakefile.toml`, `lake-manifest.json` and `lean-toolchain`:
-   `gh api 'users/fcarchive-bump[bot]' --jq .id`.
-4. Branch protection still applies: you review and merge every bump PR.
+**The unforgeable `trusted-paths` check.** GitHub runs a PR's workflows from the PR's own copy of
+`.github/workflows/`, so a malicious PR can replace `gate` and `verify` with jobs that just succeed.
+The `trusted paths` workflow is immune to that:
+- It runs on `pull_request_target`, which always uses `main`'s workflow file and scripts.
+- It never checks out or executes PR code. The PR's changed files come from the GitHub API and are
+  read as data.
+- It posts its verdict as a check run **by this App**.
+
+In the ruleset, `trusted-paths` is required with this App as the only accepted source. GitHub then
+blocks the merge if the status comes from anyone else, for example a same-named job in the PR.
+
+**Bump PRs.** The scheduled `bump` workflow opens PRs with the App's token. A PR opened with the
+workflow's own token would not trigger the `PR` workflow, so its required checks would never run.
+
+Setup:
+1. Create a GitHub App (Settings → Developer settings → GitHub Apps → New), e.g. `fcarchive-bot`.
+   Untick "Webhook → Active". Repository permissions: **Checks: read and write**, **Contents: read and
+   write**, **Pull requests: read and write**, Metadata: read. "Where can this app be installed": only
+   on this account.
+2. Generate a private key (it downloads a `.pem`). Install the App on **this repository only**.
+3. Repository → Settings → Secrets and variables → Actions: add the **variable**
+   `FCARCHIVE_APP_CLIENT_ID` (the App's client ID) and the **secret** `FCARCHIVE_APP_PRIVATE_KEY`
+   (the whole `.pem` content).
+4. Add the App's bot user to `.github/maintainers.json` with `"scope": "pin"` (pin files only):
+   `gh api 'users/fcarchive-bot[bot]' --jq .id`.
+5. After the first PR shows a `trusted-paths` check by the App: in the `main` ruleset, under
+   "Require status checks", add **`trusted-paths`** and set its source to **fcarchive-bot**, not
+   "any source". GitHub can only offer the App as a source once it has posted a check.
+
+### What the checks can and cannot prove
+
+| Check | Runs from | Can a malicious PR fake it? |
+|---|---|---|
+| `gate`, `verify` | the PR's own workflow file | **Yes**, in principle. They catch honest mistakes, and give contributors comparator feedback. |
+| PR results comment | `main` (`workflow_run`) | It is built from the PR's artifact, so its content can be faked. Its gate line is only as good as `gate`. |
+| `trusted-paths` | `main` (`pull_request_target`), posted by the App | **No**: main's code, GitHub API data, App-only source. |
+| Ledger records | `main` workflow after merge, with main's code | **No**: a bad solution is recorded as `rejected`, never as `ok`. |
+
+So an outside PR cannot get trusted files merged without your review, and nothing unverified ever
+reaches the ledger as `ok`. Before `trusted-paths` is required, check the "Files changed" tab of
+every outside PR yourself.
 
 ## 7. What runs where
 
@@ -86,8 +117,10 @@ own token would not trigger the `PR` workflow, so it would get no required check
 | `main` | push to `main`; manual "Run workflow" (re-verifies **all** entries; main only) | `contents: write` | Verifies affected entries, writes ledger records, pushes **only** the `ledger` branch (credentials only in that last step) |
 | `ledger guard` | daily, after `main`, manual | read-only | Whole `ledger` history: linear, only additions of well-formed records |
 | `bump` | daily 05:17 UTC, manual | App token, last step only | `bump-fc` to FC main, re-verify, open a PR in this repo |
+| `trusted paths` | `pull_request_target` | App token (checks write) | From main's code and the API file list, never PR code: posts the `trusted-paths` check |
 
-Required checks for merging: `gate` and `verify`.
+Required checks for merging: `gate`, `verify`, and (once the App exists) `trusted-paths` with source
+= the App.
 
 ## 8. Things I could not test from here
 

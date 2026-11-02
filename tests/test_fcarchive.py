@@ -91,6 +91,45 @@ class Pure(unittest.TestCase):
             self.assertIn("\n~~~", chunk)
         self.assertNotIn("~~~\n# injected", body)
 
+    def tp(self, files, author=4242, head="fork/x", contents=None, changed=None):
+        d = Path(tempfile.mkdtemp())
+        for path, text in (contents or {}).items():
+            (d / path).parent.mkdir(parents=True, exist_ok=True)
+            (d / path).write_text(text)
+        try:
+            return fa.trusted_paths_from_api(files, len(files) if changed is None else changed, author, head,
+                                             "me/archive", d)
+        finally:
+            shutil.rmtree(d)
+
+    def test_trusted_paths_from_api(self):
+        me, here = 188575194, "me/archive"
+        sol = {"filename": "FCArchive/Solutions/Wikipedia/X.lean", "status": "modified"}
+        lake = {"filename": "lakefile.toml", "status": "modified"}
+        self.assertTrue(self.tp([sol])["ok"])
+        self.assertFalse(self.tp([sol, lake])["ok"])                       # fork touches a trusted path
+        self.assertTrue(self.tp([sol, lake], author=me, head=here)["ok"])  # maintainer, same repo
+        self.assertFalse(self.tp([sol, lake], author=me)["ok"])            # maintainer id, but a fork
+        moved = {"filename": "scripts/x.lean", "previous_filename": "FCArchive/Solutions/A.lean",
+                 "status": "renamed"}
+        self.assertFalse(self.tp([moved])["ok"])
+        self.assertFalse(self.tp([sol], changed=3001)["ok"])                # truncated file list
+        entry = 'fc_module = "FormalConjectures.Wikipedia.X"\ntheorems = ["X.t"]\n'
+        good = fa.render_json({"challenge_module": "FormalConjectures.Wikipedia.X",
+                               "solution_module": "FCArchive.Solutions.Wikipedia.X", "theorems_names": []})
+        files = [{"filename": "entries/Wikipedia/X.toml", "status": "added"},
+                 {"filename": "comparator/Wikipedia/X.json", "status": "added"}]
+        t = fa.Target(entry=Path("e"), fc_rel=["Wikipedia", "X"], fc_module="FormalConjectures.Wikipedia.X",
+                      fc_source=Path("s"), solution=Path("s"), solution_module="FCArchive.Solutions.Wikipedia.X",
+                      config=Path("c"))
+        right = fa.render_json(fa.make_config(t, ["X.t"]))
+        ok = self.tp(files, contents={"entries/Wikipedia/X.toml": entry, "comparator/Wikipedia/X.json": right})
+        self.assertTrue(ok["ok"], ok)
+        bad = self.tp(files, contents={"entries/Wikipedia/X.toml": entry, "comparator/Wikipedia/X.json": good})
+        self.assertTrue(any("differs from the config" in v for v in bad["violations"]), bad)
+        alone = self.tp(files[:1], contents={"entries/Wikipedia/X.toml": entry})
+        self.assertTrue(any("without regenerating" in v for v in alone["violations"]), alone)
+
     def test_classify(self):
         self.assertEqual(fa.classify(self._report(ok=True), False), "ok")
         self.assertEqual(fa.classify(self._report(infra=True, reasons=["x"]), True), "error")
@@ -503,7 +542,8 @@ class Workflows(unittest.TestCase):
     def test_triggers_and_permissions(self):
         for p in self.WF:
             text = p.read_text()
-            self.assertNotIn("pull_request_target", text, p.name)
+            if p.name != "trusted-paths.yml":
+                self.assertNotIn("pull_request_target", text, p.name)
             self.assertRegex(text, r"(?m)^permissions:", f"{p.name}: top-level permissions required")
             self.assertNotIn("allow-unsafe-pr-checkout", text, p.name)
             self.assertNotIn("write-all", text, p.name)
@@ -525,6 +565,20 @@ class Workflows(unittest.TestCase):
     def test_pr_permissions_read_only(self):
         text = (REPO / ".github" / "workflows" / "pr.yml").read_text()
         self.assertRegex(text, r"(?ms)^permissions:\n  contents: read\n\n")
+
+    def test_pull_request_target_never_touches_pr_code(self):
+        text = (REPO / ".github" / "workflows" / "trusted-paths.yml").read_text()
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        self.assertIn("pull_request_target", code)
+        self.assertNotRegex(code, r"(?m)^\s+ref:", "checkout must use the default branch")
+        self.assertNotRegex(code, r"(?m)^\s+repository:", "no checkout of other repositories")
+        self.assertNotIn("actions/cache", code)
+        self.assertNotIn("upload-artifact", code)
+        for word in ("setup.sh", "pr.sh", "lake ", "judge"):
+            self.assertNotIn(word, code)
+        self.assertEqual(code.count("actions/checkout@"), 1)
+        runs = [l.strip() for l in code.splitlines() if l.strip().startswith("run:")]
+        self.assertEqual(runs, ["run: code/scripts/ci/trusted-paths.sh out"])
 
     def test_scripts_referenced_exist(self):
         import re as _re

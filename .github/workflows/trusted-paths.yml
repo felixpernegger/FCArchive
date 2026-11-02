@@ -1,0 +1,49 @@
+# Unforgeable trusted-paths check. `pull_request_target` runs *main's* version of this file and its
+# scripts, so a PR cannot change what judges it. This workflow never checks out, builds or executes
+# PR code: the PR's files come from the GitHub API and are read as data. The verdict is posted as a
+# check run by the archive's GitHub App; the main ruleset requires `trusted-paths` with that App as
+# the only accepted source, so a same-named job in a PR's own workflow cannot satisfy it.
+name: trusted paths
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trusted-paths-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  post:
+    name: post trusted-paths verdict
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out main (code only; the PR is never checked out)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: code
+          persist-credentials: false
+
+      - name: App token (checks write, read-only otherwise)
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.FCARCHIVE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.FCARCHIVE_APP_PRIVATE_KEY }}
+          permission-checks: write
+          permission-contents: read
+          permission-pull-requests: read
+
+      - name: Judge the file list and post the check run
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: code/scripts/ci/trusted-paths.sh out
