@@ -170,11 +170,22 @@ def run_lake(config: Path, paranoid: bool, timeout: int) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("config", type=Path)
+    ap.add_argument("config", type=Path, nargs="?")
     ap.add_argument("--paranoid", action="store_true", help="also run every available external kernel")
     ap.add_argument("--timeout", type=int, default=3600)
+    ap.add_argument("--preflight", action="store_true", help="only check that the sandbox works")
     args = ap.parse_args()
     try:
+        if args.preflight:
+            if BACKEND == "standalone":
+                preflight(sandbox_env())
+                print(f"comparator: sandbox ok (backend {BACKEND}, systemd {SYSTEMD_MODE}, "
+                      f"Landlock ABI {landlock_abi()})")
+            else:
+                raise CannotRun("preflight for the lake backend: run `lake comparator` on a test config")
+            return 0
+        if args.config is None:
+            ap.error("CONFIG is required")
         run = run_standalone if BACKEND == "standalone" else run_lake
         return run(args.config.resolve(), args.paranoid, args.timeout)
     except CannotRun as e:
