@@ -65,9 +65,12 @@ source, `eqv` is "alpha equivalent. Binder annotations are ignored." So comparat
 - the same `ConstantInfo` (type, value, reducibility hints, safety) for every constant reachable
   from the statement, compared the same way.
 
-**Open (decision pending):** `binder_annotation_changed` (`{n}` → `(n)`) is *accepted*. The kernel
-proposition is identical, so this is not a soundness issue, but it does not meet "same elaborated
-type". The options are in the M2 report.
+**Decision (2026-11-02): accepted.** `binder_annotation_changed` (`{n}` → `(n)`) passes comparator
+with both kernels. The exports show the two types differ *only* in `binderInfo` (`implicit` vs
+`default` on `n`): structurally equal when `binderInfo` is ignored, unequal otherwise. The kernel
+proposition is identical, so "same statement" is defined as equality up to binder names and
+annotations (see `CLAUDE.md`, invariant 5). The case stays in the suite as a *documented accept*,
+so that a behaviour change, e.g. after switching to `lake comparator`, gets noticed.
 
 ## Defense in depth: what each layer catches
 - **`fc_check`** (trusted Lean exe, imports only FC): the declaration exists, is declared in exactly
@@ -92,7 +95,7 @@ The full run takes about 11.5 minutes.
 | control: real entry | — | **accepted** (Lean kernel + nanoda) |
 | control: fixture value question, answer fixed | — | **accepted** |
 | statement_weakened (extra hypothesis) | comparator | theorem statement do not match |
-| binder_annotation_changed `{n}`→`(n)` | comparator | **ACCEPTED — open decision** |
+| binder_annotation_changed `{n}`→`(n)` | comparator | *documented accept* (Lean kernel + nanoda) |
 | shadowed_name (equivalent local `Odd`) | comparator | theorem statement do not match |
 | definition_changed | comparator | Const does not match … `CarmichaelTotientFor` |
 | definition_abbrev (`def` → `abbrev`) | comparator | Const does not match … `CarmichaelTotientFor` |

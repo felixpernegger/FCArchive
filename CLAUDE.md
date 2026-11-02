@@ -45,6 +45,10 @@ upstream repository.
      and leaves no trace in the term).
 
    **Never use comparator's `definition_names`.**
+   **"Same statement"** means what comparator checks: the target's kernel type and every constant
+   reachable from it are equal up to binder names and binder annotations (`Expr.eqv`). So `{n}` vs
+   `(n)` is accepted: same proposition, and decided acceptable on 2026-11-02. Anything else differing,
+   including reducibility hints (`def` vs `abbrev`), is rejected.
 6. **Axioms.** `permitted_axioms = ["propext", "Quot.sound", "Classical.choice"]`, nothing else. This
    rejects `native_decide`, `bv_decide`, etc. by design.
 7. **Ledger is append-only.** Verification results go to `ledger/records/`. Existing record files are
@@ -81,7 +85,7 @@ scripts/fcarchive validate [ENTRY...]  # static + Lean-level checks (no untruste
 scripts/fcarchive verify [--paranoid] [ENTRY...]   # validate, then comparator; JSON on stdout
 scripts/fcarchive config ENTRY         # print the generated comparator config
 scripts/comparator CONFIG [--paranoid] # sandboxed comparator; exit 0 accept / 1 reject / 2 cannot run
-tests/negative.py                      # negative suite; every case must be rejected
+tests/negative.py                      # negative suite; every case rejected (bar documented accepts)
 ```
 
 `lake update` is only ever run through `bump-fc` (M3); it rewrites the trusted manifest.

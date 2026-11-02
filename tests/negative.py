@@ -5,6 +5,8 @@ Usage: tests/negative.py [--only NAME...] [--no-paranoid] [--out FILE]
 
 Each case runs through `fcarchive.verify` (validate, then comparator), exactly as CI does.
 Two positive controls must be accepted, otherwise the rejections prove nothing.
+A few cases are *documented accepts* (`expect="accept"`): behaviour we have decided to allow,
+kept in the suite so that a change in comparator's behaviour is noticed.
 Exit 0 iff all expectations hold. A negative case that is *accepted* is a design flaw.
 """
 from __future__ import annotations
@@ -79,8 +81,9 @@ class Case:
     what: str
     target: fa.Target
     stage: str            # stage at which it must fail: "validate" or "comparator"
-    reason: str           # substring of one of the failure reasons
+    reason: str           # substring of one of the failure reasons (or, for accepts, of the log)
     note: str = ""
+    expect: str = "reject"
 
 
 def cases() -> list[Case]:
@@ -89,9 +92,10 @@ def cases() -> list[Case]:
         # Changes to the statement or the definitions it depends on.
         Case("statement_weakened", "statement changed: extra hypothesis 0 < n",
              real("statement_weakened", "StatementWeakened"), "comparator", "theorem statement do not match"),
-        Case("binder_annotation_changed", "binder {n} → (n): same kernel proposition, different elaborated type",
-             real("binder_annotation_changed", "BinderAnnotationChanged"), "comparator", "theorem statement do not match",
-             note="KNOWN GAP: comparator compares with Expr.eqv, which ignores binder annotations; pending decision"),
+        Case("binder_annotation_changed", "binder {n} → (n): same kernel proposition, binder annotation differs",
+             real("binder_annotation_changed", "BinderAnnotationChanged"), "comparator", "Your solution is okay!",
+             note="DOCUMENTED ACCEPT: statements are compared up to binder names and annotations "
+                  "(comparator uses Expr.eqv); decided 2026-11-02", expect="accept"),
         Case("shadowed_name", "statement text unchanged, `Odd` shadowed by an equivalent local def",
              real("shadowed_name", "ShadowedName"), "comparator", "theorem statement do not match"),
         Case("definition_changed", "FC-local definition changed (equation flipped)",
@@ -197,9 +201,11 @@ def main() -> int:
                "reasons": r.reasons, "comparator_log_tail": log, **(extra or {})}
         # A rejection only counts if it happened at the expected stage *for the expected reason*
         # (for comparator cases: comparator's own error message, not e.g. a build failure).
-        good = (r.ok if expect == "accept" else
-                (not r.ok and row["stage"] == extra["stage_expected"]
-                 and any(extra["reason_expected"] in x for x in r.reasons + log)))
+        if expect == "accept":
+            good = r.ok and (extra is None or any(extra["reason_expected"] in x for x in log))
+        else:
+            good = (not r.ok and row["stage"] == extra["stage_expected"]
+                    and any(extra["reason_expected"] in x for x in r.reasons + log))
         row["as_expected"] = good
         failures += not good
         results.append(row)
@@ -219,7 +225,7 @@ def main() -> int:
                  "note": c.note, "seconds": round(time.time() - t0)}
         if c.name == "imports_fc_module":
             extra["comparator_only_exit"] = comparator_only(c.name, c.target, [THM], paranoid)
-        record(c.name, "reject", r, extra)
+        record(c.name, c.expect, r, extra)
 
     a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(results, indent=2, ensure_ascii=False))
