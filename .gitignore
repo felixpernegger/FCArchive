@@ -2,3 +2,4 @@
 .lake/
 .tools/
 __pycache__/
+.cache/

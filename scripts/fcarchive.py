@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
-"""fcarchive: entry validation and verification for the FC archive (Python 3 stdlib only).
+"""fcarchive: tooling for the FC archive (Python 3 stdlib only; Lean only via `fc_check`).
 
-Commands (M2 core; extended in M3):
-  validate [ENTRY...]   static and Lean-level checks for entries (default: all)
-  verify [ENTRY...]     validate, then run comparator; prints a JSON result per entry
-  config ENTRY          print the comparator config generated for an entry
+Commands:
+  scaffold DECL           create entry + solution skeleton (verbatim FC copy) for an FC theorem
+  generate [--check]      regenerate comparator configs from entries (idempotent)
+  validate [ENTRY...]     entry checks; with --base REF also trusted paths, ledger, generated files
+  changed --base REF      entries affected by changes relative to REF
+  verify [ENTRY...]       validate, then comparator; structured JSON results (--out FILE)
+  ledger-record FILE      append ledger records for `verify --out` results
+  ledger-mark ENTRY       append a manual status record (stale / needs-repair / superseded)
+  check-pin [--rev REV]   FC pin: official URL, reachable from FC main, manifest and toolchain match
+  bump-fc COMMIT          move the FC pin, re-verify affected entries, classify ok/stale/needs-repair
+  config ENTRY            print the comparator config generated for an entry
 
 ENTRY is a path `entries/<fc path>.toml`.
 """
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -28,6 +38,15 @@ FC_PKG = ROOT / ".lake" / "packages" / "formal_conjectures"
 FC_PROBLEMS = FC_PKG / "FormalConjectures"
 FC_CHECK = ROOT / ".lake" / "build" / "bin" / "fc_check"
 COMPARATOR = ROOT / "scripts" / "comparator"
+LEDGER = ROOT / "ledger" / "records"
+LAKEFILE = ROOT / "lakefile.toml"
+MANIFEST = ROOT / "lake-manifest.json"
+TOOLCHAIN = ROOT / "lean-toolchain"
+VERSIONS = ROOT / "tools" / "versions.env"
+FC_MIRROR = ROOT / ".cache" / "fc-mirror.git"
+
+FC_URL = "https://github.com/google-deepmind/formal-conjectures.git"
+FC_PKG_NAME = "formal_conjectures"
 
 PERMITTED_AXIOMS = ["propext", "Quot.sound", "Classical.choice"]
 FC_ROOT = "FormalConjectures"
@@ -262,11 +281,13 @@ def check_fc_source(t: Target, r: Report) -> None:
 def run_fc_check(t: Target, theorems: list[str], r: Report) -> None:
     if not FC_CHECK.exists():
         r.fail("fc_check not built (lake build fc_check)")
+        r.data["infrastructure"] = True
         return
     cmd = ["lake", "env", str(FC_CHECK), "--problem-root", t.problem_root, t.fc_module, *theorems]
     p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     if p.returncode == 2 or not p.stdout.strip():
         r.fail(f"fc_check could not run: {p.stderr.strip()}")
+        r.data["infrastructure"] = True
         return
     out = json.loads(p.stdout)
     r.data["fc_check"] = out
@@ -301,20 +322,26 @@ def make_config(t: Target, theorems: list[str]) -> dict:
     }
 
 
+def render_json(obj) -> str:
+    """The one serialization used for every generated or recorded JSON file."""
+    return json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
+
+
 def verify(t: Target, paranoid: bool, config_path: Path | None = None) -> Report:
     r, meta = validate(t)
     r.data["stage"] = "validate"
     if not r.ok:
         return r
-    cfg = make_config(t, meta["theorems"])
+    cfg = render_json(make_config(t, meta["theorems"]))
     if config_path is not None:  # tests: write a throwaway config outside the trusted tree
         path = config_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+        path.write_text(cfg)
     else:
         path = t.config
-        if not path.exists() or json.loads(path.read_text()) != cfg:
-            r.fail(f"{path.relative_to(ROOT)} is missing or differs from the generated config")
+        if not path.exists() or path.read_text() != cfg:
+            r.fail(f"{path.relative_to(ROOT)} is missing or differs from the generated config (generate)")
+            r.data["infrastructure"] = True
             return r
     r.data["stage"] = "comparator"
     cmd = [str(COMPARATOR), str(path)] + (["--paranoid"] if paranoid else [])
@@ -324,39 +351,763 @@ def verify(t: Target, paranoid: bool, config_path: Path | None = None) -> Report
     if p.returncode != 0:
         r.fail({1: "comparator rejected the solution", 2: "comparator could not run"}
                .get(p.returncode, f"comparator exited {p.returncode}"))
+        if p.returncode != 1:
+            r.data["infrastructure"] = True
     return r
+
+
+
+# ---------------------------------------------------------------------------- git and repo state
+
+class RepoError(Exception):
+    pass
+
+
+def git(*args: str, cwd: Path = ROOT, check: bool = True) -> str:
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise RepoError(f"git {' '.join(args)}: {p.stderr.strip()}")
+    return p.stdout
+
+
+def archive_commit() -> tuple[str, bool]:
+    """HEAD of the archive and whether the working tree differs from it (ignoring .gitignore)."""
+    head = git("rev-parse", "HEAD").strip()
+    dirty = bool(git("status", "--porcelain", "--untracked-files=normal").strip())
+    return head, dirty
+
+
+def read_versions() -> dict:
+    out = {}
+    for line in VERSIONS.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            out[k] = v
+    return out
+
+
+def all_entries() -> list[Path]:
+    return sorted(ENTRIES.rglob("*.toml"))
+
+
+def entry_rel(entry: Path) -> str:
+    return str(entry.resolve().relative_to(ROOT))
+
+
+def read_entry_meta(entry: Path) -> dict | None:
+    try:
+        return tomllib.loads(entry.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+
+
+# ---------------------------------------------------------------------------- generate
+
+def expected_configs() -> tuple[dict[Path, str], list[str]]:
+    """Config path → exact file content for every entry; plus errors for unreadable entries."""
+    out, errors = {}, []
+    for e in all_entries():
+        meta = read_entry_meta(e)
+        thms = meta.get("theorems") if meta else None
+        if not (isinstance(thms, list) and thms and all(isinstance(x, str) for x in thms)):
+            errors.append(f"{entry_rel(e)}: cannot generate a config (unreadable entry or bad theorems)")
+            continue
+        t = Target.of_entry(e)
+        out[t.config] = render_json(make_config(t, thms))
+    return out, errors
+
+
+def generate(check: bool) -> dict:
+    """Bring comparator/ in line with entries/. With check, change nothing and report drift."""
+    want, errors = expected_configs()
+    have = set(COMPARATOR_CONFIGS.rglob("*.json"))
+    changes = []
+    for path, content in sorted(want.items()):
+        if not path.exists():
+            changes.append(("create", path))
+        elif path.read_text() != content:
+            changes.append(("update", path))
+    for path in sorted(have - set(want)):
+        changes.append(("delete", path))
+    if not check:
+        for kind, path in changes:
+            if kind == "delete":
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(want[path])
+        for d in sorted(COMPARATOR_CONFIGS.rglob("*"), reverse=True):
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+    return {"ok": not errors and (not check or not changes), "errors": errors,
+            "changes": [{"action": k, "path": str(p.relative_to(ROOT))} for k, p in changes]}
+
+
+# ---------------------------------------------------------------------------- trusted paths
+
+_SEG = r"[A-Za-z0-9_][A-Za-z0-9_.\-]*"
+UNTRUSTED = [re.compile(rf"FCArchive/Solutions/(?:{_SEG}/)*{_SEG}\.lean"),
+             re.compile(rf"FCArchive/Lemmas/(?:{_SEG}/)*{_SEG}\.lean"),
+             re.compile(rf"entries/(?:{_SEG}/)*{_SEG}\.toml")]
+GENERATED = [re.compile(rf"comparator/(?:{_SEG}/)*{_SEG}\.json")]
+
+
+def path_class(path: str) -> str:
+    """untrusted | generated | ledger | trusted. Anything not explicitly listed is trusted."""
+    if ".." in path.split("/"):
+        return "trusted"
+    if any(r.fullmatch(path) for r in UNTRUSTED):
+        return "untrusted"
+    if any(r.fullmatch(path) for r in GENERATED):
+        return "generated"
+    if path.startswith("ledger/"):
+        return "ledger"
+    return "trusted"
+
+
+@dataclass
+class Change:
+    status: str        # A, M, D, T (type change)
+    path: str
+    mode: str          # new git mode ("000000" when deleted)
+
+
+def changes_since(base: str) -> list[Change]:
+    """Working tree (incl. untracked files) relative to `base`, renames as delete + add."""
+    out = []
+    raw = git("diff", "--raw", "--no-renames", "-z", base)
+    fields = raw.split("\0")
+    i = 0
+    while i < len(fields) - 1:
+        meta, path = fields[i], fields[i + 1]
+        i += 2
+        parts = meta.lstrip(":").split()
+        out.append(Change(status=parts[4][0], path=path, mode=parts[1]))
+    for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        if path:
+            full = ROOT / path
+            out.append(Change("A", path, "120000" if full.is_symlink() else "100644"))
+    return out
+
+
+def check_trusted_paths(base: str, allow_trusted: bool) -> dict:
+    """Invariant 3. Contributors may add/modify untrusted files only (regular files, no symlinks).
+    Generated files may change only if they equal regeneration; the ledger never changes in a PR."""
+    violations, notes = [], []
+    changes = changes_since(base)
+    generated_changed = False
+    for c in changes:
+        cls = path_class(c.path)
+        if cls == "untrusted":
+            if c.status == "D":
+                (notes if allow_trusted else violations).append(
+                    f"{c.path}: deleting entries or solutions is a maintainer action")
+            elif c.mode not in ("100644", "100755"):
+                violations.append(f"{c.path}: must be a regular file (mode {c.mode})")
+        elif cls == "generated":
+            generated_changed = True
+        elif cls == "ledger":
+            violations.append(f"{c.path}: ledger records are written only by the main-branch workflow")
+        else:
+            (notes if allow_trusted else violations).append(f"{c.path}: trusted path changed")
+    gen = generate(check=True)
+    if not gen["ok"]:
+        violations += [f"generated files out of date: {x['action']} {x['path']}" for x in gen["changes"]]
+        violations += gen["errors"]
+    return {"ok": not violations, "base": base, "violations": violations, "maintainer_notes": notes,
+            "generated_changed": generated_changed,
+            "changed": [{"status": c.status, "path": c.path, "class": path_class(c.path)} for c in changes]}
+
+
+def check_ledger_append_only(base: str) -> dict:
+    """Invariant 7: relative to `base`, ledger/ only gains new, well-formed record files."""
+    violations = []
+    for c in changes_since(base):
+        if not c.path.startswith("ledger/"):
+            continue
+        if c.status != "A":
+            violations.append(f"{c.path}: ledger files may only be added (status {c.status})")
+        elif not c.path.startswith("ledger/records/") or not c.path.endswith(".json"):
+            violations.append(f"{c.path}: unexpected file in ledger/")
+        else:
+            try:
+                rec = json.loads((ROOT / c.path).read_text())
+                missing = LEDGER_FIELDS - rec.keys()
+                if missing:
+                    violations.append(f"{c.path}: missing fields {sorted(missing)}")
+                elif Path(c.path).stem != rec["id"]:
+                    violations.append(f"{c.path}: file name does not match id {rec['id']}")
+            except (OSError, json.JSONDecodeError) as e:
+                violations.append(f"{c.path}: unreadable record: {e}")
+    return {"ok": not violations, "violations": violations}
+
+
+def check_consistency() -> dict:
+    """Every entry has a solution and vice versa."""
+    problems = []
+    entries = {tuple(fc_rel_of_entry(e)) for e in all_entries()}
+    sols = {tuple(p.relative_to(SOLUTIONS).with_suffix("").parts) for p in SOLUTIONS.rglob("*.lean")}
+    problems += [f"entry without solution: {'/'.join(x)}" for x in sorted(entries - sols)]
+    problems += [f"solution without entry: {'/'.join(x)}" for x in sorted(sols - entries)]
+    return {"ok": not problems, "problems": problems}
+
+
+def archive_closure(t: Target) -> set[str]:
+    """Archive modules (solution and lemmas) in the solution's import closure."""
+    todo, seen = [t.solution_module], set()
+    while todo:
+        mod = todo.pop()
+        if mod in seen:
+            continue
+        seen.add(mod)
+        src = source_of_module(mod)
+        if src and src.exists():
+            todo += [i for i in parse_imports(src.read_text()) if i.startswith("FCArchive.")]
+    return seen
+
+
+# Trusted changes that can change any verdict: re-verify everything.
+GLOBAL_PATHS = ("lakefile.toml", "lake-manifest.json", "lean-toolchain", "tools/", "scripts/comparator",
+                "scripts/fcarchive")
+
+
+def changed_entries(base: str) -> dict:
+    changes = changes_since(base)
+    paths = [c.path for c in changes]
+    if any(p.startswith(g) for p in paths for g in GLOBAL_PATHS):
+        return {"all": True, "entries": [entry_rel(e) for e in all_entries()]}
+    hit = set()
+    changed_modules = set()
+    for p in paths:
+        parts = Path(p).with_suffix("").parts
+        if p.startswith("entries/") or p.startswith("FCArchive/Solutions/"):
+            rel = parts[1:] if p.startswith("entries/") else parts[2:]
+            e = ENTRIES.joinpath(*rel).with_suffix(".toml")
+            if e.exists():
+                hit.add(e)
+        elif p.startswith("FCArchive/Lemmas/"):
+            changed_modules.add(module_name(list(parts)))
+    if changed_modules:
+        for e in all_entries():
+            if archive_closure(Target.of_entry(e)) & changed_modules:
+                hit.add(e)
+    return {"all": False, "entries": sorted(entry_rel(e) for e in hit)}
+
+
+# ---------------------------------------------------------------------------- FC pin
+
+class FCMirror:
+    """A blob-less mirror of FC's main branch, fetched from the official URL only."""
+
+    def __init__(self, path: Path = FC_MIRROR):
+        self.path = path
+
+    def git(self, *args: str, check: bool = True) -> str:
+        return git(*args, cwd=self.path, check=check)
+
+    def fetch(self) -> "FCMirror":
+        if not (self.path / "HEAD").exists():
+            self.path.mkdir(parents=True, exist_ok=True)
+            git("init", "-q", "--bare", str(self.path))
+            self.git("remote", "add", "fc", FC_URL)
+            self.git("config", "remote.fc.promisor", "true")
+            self.git("config", "remote.fc.partialclonefilter", "blob:none")
+        if self.git("remote", "get-url", "fc").strip() != FC_URL:
+            raise RepoError(f"{self.path}: remote is not {FC_URL}")
+        self.git("fetch", "-q", "--filter=blob:none", "--no-tags", "fc", "+refs/heads/main:refs/remotes/fc/main")
+        return self
+
+    def main_head(self) -> str:
+        return self.git("rev-parse", "refs/remotes/fc/main").strip()
+
+    def on_main(self, rev: str) -> bool:
+        """`rev` is a commit and an ancestor of (or equal to) FC's main."""
+        def ok(*args: str) -> bool:
+            return subprocess.run(["git", *args], cwd=self.path, capture_output=True).returncode == 0
+        return (bool(re.fullmatch(r"[0-9a-f]{40}", rev)) and ok("cat-file", "-e", f"{rev}^{{commit}}")
+                and ok("merge-base", "--is-ancestor", rev, "refs/remotes/fc/main"))
+
+    def show(self, rev: str, path: str) -> str:
+        return self.git("show", f"{rev}:{path}")
+
+    def changed_files(self, old: str, new: str) -> list[str]:
+        return [x for x in self.git("diff", "--name-only", "--no-renames", old, new).splitlines() if x]
+
+
+def read_pin() -> dict:
+    lf = tomllib.loads(LAKEFILE.read_text())
+    man = json.loads(MANIFEST.read_text())
+    return {"lakefile_requires": lf.get("require", []), "manifest": man,
+            "toolchain": TOOLCHAIN.read_text().strip()}
+
+
+def pinned_rev() -> str:
+    reqs = read_pin()["lakefile_requires"]
+    return reqs[0]["rev"] if reqs else ""
+
+
+def check_pin(mirror: FCMirror | None = None, rev: str | None = None) -> dict:
+    """Invariant 2, checked against the official repository (network)."""
+    problems = []
+    pin = read_pin()
+    reqs = pin["lakefile_requires"]
+    if len(reqs) != 1 or reqs[0].get("name") != FC_PKG_NAME:
+        problems.append(f"lakefile.toml must require exactly one package, {FC_PKG_NAME}")
+        return {"ok": False, "problems": problems}
+    req = reqs[0]
+    rev = rev or req.get("rev", "")
+    if set(req) != {"name", "git", "rev"}:
+        problems.append(f"lakefile require has unexpected keys {sorted(set(req) - {'name', 'git', 'rev'})}")
+    if req.get("git") != FC_URL:
+        problems.append(f"lakefile git URL is {req.get('git')!r}, must be {FC_URL!r}")
+    if not re.fullmatch(r"[0-9a-f]{40}", req.get("rev", "")):
+        problems.append("lakefile rev must be a full 40-hex commit")
+    pkgs = {p["name"]: p for p in pin["manifest"].get("packages", [])}
+    fcp = pkgs.get(FC_PKG_NAME)
+    if not fcp or fcp.get("type") != "git" or fcp.get("url") != FC_URL or fcp.get("rev") != req.get("rev"):
+        problems.append("lake-manifest.json entry for formal_conjectures does not match the lakefile pin")
+    mirror = mirror or FCMirror().fetch()
+    if not mirror.on_main(rev):
+        problems.append(f"{rev} is not reachable from main of {FC_URL}")
+        return {"ok": False, "rev": rev, "problems": problems}
+    fc_toolchain = mirror.show(rev, "lean-toolchain").strip()
+    if pin["toolchain"] != fc_toolchain:
+        problems.append(f"lean-toolchain is {pin['toolchain']!r}, FC has {fc_toolchain!r}")
+    fc_pkgs = {p["name"]: p for p in json.loads(mirror.show(rev, "lake-manifest.json"))["packages"]}
+    for name, p in fc_pkgs.items():
+        ours = pkgs.get(name)
+        if not ours or ours.get("url") != p.get("url") or ours.get("rev") != p.get("rev"):
+            problems.append(f"manifest package {name} differs from FC's manifest at {rev[:12]}")
+    for name in set(pkgs) - set(fc_pkgs) - {FC_PKG_NAME}:
+        problems.append(f"manifest has package {name} that FC's manifest does not")
+    checkout = FC_PKG / ".git"
+    if checkout.exists():
+        head = git("rev-parse", "HEAD", cwd=FC_PKG).strip()
+        if head != req.get("rev"):
+            problems.append(f".lake checkout of FC is at {head[:12]}, not the pin (run lake update/build)")
+    return {"ok": not problems, "rev": rev, "fc_main": mirror.main_head(), "problems": problems}
+
+
+# ---------------------------------------------------------------------------- results and ledger
+
+LEDGER_FIELDS = {"schema", "id", "entry", "fc_module", "declarations", "fc_commit", "archive_commit",
+                 "archive_dirty", "lean_toolchain", "kernels", "backend", "result", "reasons", "timestamp",
+                 "statement_fingerprint", "supersedes"}
+RESULTS = ("ok", "rejected", "stale", "needs-repair", "superseded", "error")
+
+# Comparator / fc_check messages meaning "FC's statement is no longer the one this solution proves".
+STALE_MARKERS = ("theorem statement do not match", "Const does not match between challenge",
+                 "Const not found in challenge", "constant kind don't match",
+                 "does not exist in the pinned FC", "answer not fixed", "still categorised `research open`",
+                 "no FC file for", "not a theorem", ": declared in ", "deprecated answer")
+
+
+def classify(r: Report, previously_ok: bool) -> str:
+    if r.ok:
+        return "ok"
+    if r.data.get("infrastructure"):
+        return "error"
+    if not previously_ok:
+        return "rejected"
+    text = r.reasons + r.data.get("comparator_log_tail", [])
+    return "stale" if any(m in x for m in STALE_MARKERS for x in text) else "needs-repair"
+
+
+def fingerprint(t: Target) -> dict:
+    """Placeholder: hashes the FC source file, not the elaborated statement."""
+    h = hashlib.sha256(t.fc_source.read_bytes()).hexdigest() if t.fc_source.exists() else None
+    return {"method": "placeholder:fc-source-sha256", "value": h}
+
+
+def kernels(paranoid: bool, versions: dict) -> list[dict]:
+    ks = [{"name": "lean", "version": TOOLCHAIN.read_text().strip()}]
+    if paranoid:
+        ks.append({"name": "nanoda", "version": versions.get("NANODA_REV")})
+    return ks
+
+
+def ledger_records() -> list[dict]:
+    recs = []
+    for p in LEDGER.rglob("*.json"):
+        try:
+            recs.append(json.loads(p.read_text()))
+        except (OSError, json.JSONDecodeError):
+            continue
+    return sorted(recs, key=lambda r: (r.get("timestamp", ""), r.get("id", "")))
+
+
+def latest_record(entry: str) -> dict | None:
+    recs = [r for r in ledger_records() if r.get("entry") == entry]
+    return recs[-1] if recs else None
+
+
+def previously_ok(entry: str) -> bool:
+    rec = latest_record(entry)
+    return bool(rec and rec.get("result") == "ok")
+
+
+def verify_result(t: Target, paranoid: bool, prior_ok: bool | None = None) -> dict:
+    """Run verify and package everything a ledger record needs."""
+    rel = entry_rel(t.entry)
+    r = verify(t, paranoid)
+    meta = read_entry_meta(t.entry) or {}
+    versions = read_versions()
+    head, dirty = archive_commit()
+    prior = previously_ok(rel) if prior_ok is None else prior_ok
+    return {
+        "entry": rel, "fc_module": t.fc_module, "declarations": meta.get("theorems"),
+        "result": classify(r, prior), "ok": r.ok, "previously_ok": prior,
+        "stage": r.data.get("stage"), "reasons": r.reasons,
+        "comparator_exit": r.data.get("comparator_exit"),
+        "comparator_log_tail": r.data.get("comparator_log_tail", []),
+        "fc_commit": pinned_rev(), "archive_commit": head, "archive_dirty": dirty,
+        "lean_toolchain": TOOLCHAIN.read_text().strip(),
+        "kernels": kernels(paranoid, versions) if r.data.get("stage") == "comparator" else [],
+        "backend": {"kind": "standalone-comparator", "comparator": versions.get("COMPARATOR_REV"),
+                    "lean4export": versions.get("LEAN4EXPORT_REV"), "landrun": versions.get("LANDRUN_REV")},
+        "timestamp": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "statement_fingerprint": fingerprint(t),
+    }
+
+
+def _slug(entry: str) -> str:
+    rel = Path(entry).relative_to("entries").with_suffix("")
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", "__".join(rel.parts))
+
+
+def write_record(res: dict, result: str | None = None, note: str | None = None,
+                 superseded_by: str | None = None) -> Path:
+    """Append one record. Never overwrites: the file is created exclusively."""
+    prev = latest_record(res["entry"])
+    ts = res["timestamp"]
+    base_id = f"{ts.replace('-', '').replace(':', '')}-{_slug(res['entry'])}-{res['archive_commit'][:7]}"
+    rec = {
+        "schema": 1, "id": base_id, "entry": res["entry"], "fc_module": res["fc_module"],
+        "declarations": res["declarations"], "fc_commit": res["fc_commit"],
+        "archive_commit": res["archive_commit"], "archive_dirty": res["archive_dirty"],
+        "lean_toolchain": res["lean_toolchain"], "kernels": res["kernels"], "backend": res["backend"],
+        "result": result or res["result"], "reasons": res["reasons"], "timestamp": ts,
+        "statement_fingerprint": res["statement_fingerprint"],
+        "supersedes": prev["id"] if prev else None,
+    }
+    if note:
+        rec["note"] = note
+    if superseded_by:
+        rec["superseded_by"] = superseded_by
+    assert rec["result"] in RESULTS
+    month = LEDGER / ts[:7]
+    month.mkdir(parents=True, exist_ok=True)
+    for n in range(100):
+        rid = base_id if n == 0 else f"{base_id}-{n}"
+        path = month / f"{rid}.json"
+        try:
+            with open(path, "x") as f:
+                rec["id"] = rid
+                f.write(render_json(rec))
+            return path
+        except FileExistsError:
+            continue
+    raise RepoError(f"cannot allocate a ledger id for {base_id}")
+
+
+def removed_entry_records(head: str, dirty: bool) -> list[Path]:
+    """Entries that have ledger history but no entry file any more become `superseded`, never vanish."""
+    written = []
+    latest: dict[str, dict] = {}
+    for r in ledger_records():
+        latest[r["entry"]] = r
+    for entry, rec in sorted(latest.items()):
+        if not (ROOT / entry).exists() and rec.get("result") != "superseded":
+            res = {k: rec.get(k) for k in LEDGER_FIELDS}
+            res.update(archive_commit=head, archive_dirty=dirty, reasons=["entry file removed"], kernels=[],
+                       timestamp=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            written.append(write_record(res, result="superseded", note="entry removed from the archive"))
+    return written
+
+
+# ---------------------------------------------------------------------------- scaffold
+
+def find_fc_files_declaring(decl: str) -> list[Path]:
+    """Text search narrowing; `fc_check` confirms. A declaration `A.B.c` may be written as any suffix
+    (`c`, `B.c`, …) inside matching namespaces."""
+    parts = split_module(decl)
+    suffixes = [".".join(quote_component(x) for x in parts[k:]) for k in range(len(parts))]
+    pats = [re.compile(rf"\b(?:theorem|lemma)\s+{re.escape(s)}(?=[\s:({{\[⦃])") for s in suffixes]
+    hits = []
+    for p in sorted(FC_PROBLEMS.rglob("*.lean")):
+        text = p.read_text()
+        if any(pt.search(text) for pt in pats):
+            hits.append(p)
+    return hits
+
+
+def fc_module_of_path(p: Path) -> str:
+    return module_name([FC_ROOT] + list(p.relative_to(FC_PROBLEMS).with_suffix("").parts))
+
+
+def scaffold(decl: str, author: str, github: str | None, ai: str, source: str | None) -> dict:
+    candidates = find_fc_files_declaring(decl)
+    found = []
+    for p in candidates:
+        mod = fc_module_of_path(p)
+        subprocess.run(["lake", "build", mod], cwd=ROOT, capture_output=True, text=True)
+        out = subprocess.run(["lake", "env", str(FC_CHECK), mod, decl], cwd=ROOT, capture_output=True, text=True)
+        if out.returncode == 2 or not out.stdout.strip():
+            continue
+        d = json.loads(out.stdout)["declarations"][0]
+        if d.get("module") == mod:
+            found.append((p, mod, d))
+    if len(found) != 1:
+        return {"ok": False, "reasons": [f"{decl}: found in {len(found)} FC files at the pin "
+                                         f"(text candidates: {[str(c.relative_to(FC_PKG)) for c in candidates]})"]}
+    p, mod, d = found[0]
+    if not d["ok"]:
+        return {"ok": False, "reasons": [f"{decl}: not eligible: {x}" for x in d["reasons"]]}
+    rel = list(p.relative_to(FC_PROBLEMS).with_suffix("").parts)
+    entry = ENTRIES.joinpath(*rel).with_suffix(".toml")
+    actions = []
+    if entry.exists():
+        meta = read_entry_meta(entry) or {}
+        thms = meta.get("theorems", [])
+        if decl in thms:
+            actions.append(f"{entry_rel(entry)}: already lists {decl}")
+        else:
+            # Append to the theorems array without reformatting the rest of the file.
+            text = entry.read_text()
+            new = re.sub(r"(?m)^theorems\s*=\s*\[(.*?)\]",
+                         lambda m: f"theorems = [{m.group(1).rstrip(', ')}, {json.dumps(decl, ensure_ascii=False)}]",
+                         text, count=1, flags=re.S)
+            entry.write_text(new)
+            actions.append(f"{entry_rel(entry)}: added {decl}")
+    else:
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        q = lambda s: json.dumps(s, ensure_ascii=False)  # TOML basic strings share JSON escapes here
+        src = source or f"https://github.com/google-deepmind/formal-conjectures/blob/{pinned_rev()}/" \
+                        f"{p.relative_to(FC_PKG)}"
+        lines = [f"fc_module = {q(mod)}", f"theorems = [{q(decl)}]", f"source = {q(src)}", "",
+                 "[[authors]]", f"name = {q(author)}"]
+        if github:
+            lines.append(f"github = {q(github)}")
+        lines += ["", "[provenance]", f"ai_assistance = {q(ai)}", "ai_tools = []", 'notes = ""', ""]
+        entry.write_text("\n".join(lines))
+        actions.append(f"created {entry_rel(entry)}")
+    t = Target.of_entry(entry)
+    if t.solution.exists():
+        actions.append(f"{t.solution.relative_to(ROOT)} exists; left untouched")
+    else:
+        t.solution.parent.mkdir(parents=True, exist_ok=True)
+        t.solution.write_bytes(p.read_bytes())  # verbatim copy; target proofs are FC's (`sorry` if open)
+        actions.append(f"created {t.solution.relative_to(ROOT)} (verbatim copy of {p.relative_to(FC_PKG)})")
+    gen = generate(check=False)
+    actions += [f"{c['action']} {c['path']}" for c in gen["changes"]]
+    return {"ok": True, "fc_module": mod, "actions": actions}
+
+
+# ---------------------------------------------------------------------------- bump-fc
+
+# FC paths whose change can affect every statement or proof.
+FC_GLOBAL = ("lean-toolchain", "lake-manifest.json", "lakefile.toml", "lakefile.lean",
+             "FormalConjecturesUtil", "FormalConjecturesForMathlib")
+
+
+def affected_by_fc_change(changed: list[str]) -> tuple[bool, list[Path]]:
+    if any(c == g or c.startswith(g + "/") or c.startswith(g + ".") for c in changed for g in FC_GLOBAL):
+        return True, all_entries()
+    changed_set = set(changed)
+    hit = []
+    for e in all_entries():
+        t = Target.of_entry(e)
+        files = {str(source_of_module(m).relative_to(FC_PKG)) for m in fc_imports_closure(t.fc_module)
+                 if source_of_module(m)}
+        if files & changed_set:
+            hit.append(e)
+    return False, hit
+
+
+def bump_fc(new: str, paranoid: bool, dry_run: bool, allow_toolchain_change: bool) -> dict:
+    old = pinned_rev()
+    mirror = FCMirror().fetch()
+    if not re.fullmatch(r"[0-9a-f]{40}", new):
+        new = mirror.git("rev-parse", f"{new}^{{commit}}").strip()
+    if not mirror.on_main(new):
+        return {"ok": False, "reasons": [f"{new} is not reachable from main of {FC_URL}"]}
+    if new == old:
+        return {"ok": True, "old": old, "new": new, "reasons": ["already pinned"], "entries": []}
+    changed = mirror.changed_files(old, new)
+    everything, affected = affected_by_fc_change(changed)
+    new_toolchain = mirror.show(new, "lean-toolchain").strip()
+    toolchain_changed = new_toolchain != TOOLCHAIN.read_text().strip()
+    report = {"old": old, "new": new, "fc_files_changed": len(changed), "all_affected": everything,
+              "toolchain_changed": toolchain_changed, "new_toolchain": new_toolchain,
+              "affected": [entry_rel(e) for e in affected]}
+    if dry_run:
+        return {"ok": True, **report}
+    if toolchain_changed and not allow_toolchain_change:
+        return {"ok": False, **report, "reasons": [
+            "toolchain changes: update tools/versions.env (comparator/lean4export for the new Lean, or switch "
+            "scripts/comparator to `lake comparator` for Lean >= 4.35), then rerun with --allow-toolchain-change"]}
+    text = LAKEFILE.read_text()
+    if text.count(old) != 1:
+        return {"ok": False, **report, "reasons": ["cannot locate the pinned rev in lakefile.toml"]}
+    LAKEFILE.write_text(text.replace(old, new))
+    TOOLCHAIN.write_text(new_toolchain + "\n")
+    steps = [["lake", "update", FC_PKG_NAME], ["lake", "build", "fc_check"]]
+    for cmd in steps:
+        p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+        if p.returncode != 0:
+            return {"ok": False, **report, "reasons": [f"{' '.join(cmd)} failed: {p.stderr.strip()[-2000:]}"]}
+    pin = check_pin(mirror)
+    report["pin_check"] = pin
+    if not pin["ok"]:
+        return {"ok": False, **report, "reasons": ["pin check failed after update"]}
+    results = [verify_result(Target.of_entry(e), paranoid, prior_ok=True) for e in affected]
+    report["results"] = results
+    report["classification"] = {r["entry"]: r["result"] for r in results}
+    return {"ok": all(r["result"] == "ok" for r in results), **report}
 
 
 # ---------------------------------------------------------------------------- CLI
 
 def entry_paths(args: list[str]) -> list[Path]:
-    return [Path(a) for a in args] if args else sorted(ENTRIES.rglob("*.toml"))
+    return [Path(a) for a in args] if args else all_entries()
+
+
+def emit(obj, out: Path | None = None) -> None:
+    text = render_json(obj)
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+    sys.stdout.write(text)
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="fcarchive", description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("validate").add_argument("entries", nargs="*")
-    v = sub.add_parser("verify")
+    s = sub.add_parser("scaffold", help="entry + solution skeleton for an FC theorem")
+    s.add_argument("decl")
+    s.add_argument("--author", required=True)
+    s.add_argument("--github")
+    s.add_argument("--ai", choices=sorted(AI_ASSISTANCE), default="none")
+    s.add_argument("--source")
+    g = sub.add_parser("generate", help="regenerate comparator configs")
+    g.add_argument("--check", action="store_true", help="report drift, change nothing")
+    v = sub.add_parser("validate", help="entry checks (+ repo checks with --base)")
     v.add_argument("entries", nargs="*")
-    v.add_argument("--paranoid", action="store_true")
-    sub.add_parser("config").add_argument("entry")
+    v.add_argument("--base", help="git ref: also check trusted paths, ledger, generated files, consistency")
+    v.add_argument("--allow-trusted", action="store_true", help="maintainer change: trusted paths allowed")
+    c = sub.add_parser("changed", help="entries affected by changes relative to a ref")
+    c.add_argument("--base", required=True)
+    vf = sub.add_parser("verify", help="validate + comparator; structured JSON")
+    vf.add_argument("entries", nargs="*")
+    vf.add_argument("--paranoid", action="store_true")
+    vf.add_argument("--out", type=Path)
+    lr = sub.add_parser("ledger-record", help="append records for verify results")
+    lr.add_argument("results", type=Path)
+    lr.add_argument("--allow-dirty", action="store_true", help="local only: record a dirty working tree")
+    lm = sub.add_parser("ledger-mark", help="append a manual status record")
+    lm.add_argument("entry")
+    lm.add_argument("--status", required=True, choices=["stale", "needs-repair", "superseded"])
+    lm.add_argument("--note", required=True)
+    lm.add_argument("--by", help="superseding entry (for superseded)")
+    lm.add_argument("--allow-dirty", action="store_true")
+    cp = sub.add_parser("check-pin", help="validate the FC pin against the official repository")
+    cp.add_argument("--rev")
+    b = sub.add_parser("bump-fc", help="move the FC pin and re-verify affected entries")
+    b.add_argument("commit")
+    b.add_argument("--paranoid", action="store_true")
+    b.add_argument("--dry-run", action="store_true")
+    b.add_argument("--allow-toolchain-change", action="store_true")
+    b.add_argument("--out", type=Path)
+    cf = sub.add_parser("config", help="print the generated comparator config for an entry")
+    cf.add_argument("entry")
     a = ap.parse_args(argv)
 
+    try:
+        return run(a)
+    except RepoError as e:
+        print(f"fcarchive: {e}", file=sys.stderr)
+        return 2
+
+
+def run(a) -> int:
+    if a.cmd == "scaffold":
+        res = scaffold(a.decl, a.author, a.github, a.ai, a.source)
+        emit(res)
+        return 0 if res["ok"] else 1
+    if a.cmd == "generate":
+        res = generate(a.check)
+        emit(res)
+        return 0 if res["ok"] else 1
     if a.cmd == "config":
         t = Target.of_entry(Path(a.entry))
         r, meta = validate(t)
         if not r.ok:
-            print(json.dumps(r.__dict__, indent=2, ensure_ascii=False), file=sys.stderr)
+            print(render_json(r.__dict__), file=sys.stderr)
             return 1
-        print(json.dumps(make_config(t, meta["theorems"]), indent=2, ensure_ascii=False))
+        sys.stdout.write(render_json(make_config(t, meta["theorems"])))
         return 0
-    reports = []
-    for e in entry_paths(a.entries):
-        t = Target.of_entry(e)
-        reports.append(validate(t)[0] if a.cmd == "validate" else verify(t, a.paranoid))
-    print(json.dumps([r.__dict__ for r in reports], indent=2, ensure_ascii=False))
-    return 0 if all(r.ok for r in reports) else 1
+    if a.cmd == "validate":
+        reports = [validate(Target.of_entry(e))[0].__dict__ for e in entry_paths(a.entries)]
+        out = {"entries": reports}
+        ok = all(r["ok"] for r in reports)
+        if a.base:
+            repo = {"trusted_paths": check_trusted_paths(a.base, a.allow_trusted),
+                    "ledger": check_ledger_append_only(a.base), "consistency": check_consistency()}
+            out["repo"] = repo
+            ok = ok and all(x["ok"] for x in repo.values())
+        out["ok"] = ok
+        emit(out)
+        return 0 if ok else 1
+    if a.cmd == "changed":
+        emit(changed_entries(a.base))
+        return 0
+    if a.cmd == "verify":
+        results = [verify_result(Target.of_entry(e), a.paranoid) for e in entry_paths(a.entries)]
+        ok = all(r["ok"] for r in results)
+        emit({"ok": ok, "paranoid": a.paranoid, "results": results}, a.out)
+        return 0 if ok else 1
+    if a.cmd == "ledger-record":
+        head, dirty = archive_commit()
+        if dirty and not a.allow_dirty:
+            print("fcarchive: refusing to record from a dirty working tree", file=sys.stderr)
+            return 2
+        data = json.loads(a.results.read_text())
+        written = []
+        for res in data["results"]:
+            if res["archive_commit"] != head:
+                print(f"fcarchive: result for {res['entry']} is from {res['archive_commit'][:12]}, "
+                      f"not HEAD", file=sys.stderr)
+                return 2
+            written.append(write_record(res))
+        written += removed_entry_records(head, dirty)
+        emit({"ok": True, "written": [str(p.relative_to(ROOT)) for p in written]})
+        return 0
+    if a.cmd == "ledger-mark":
+        head, dirty = archive_commit()
+        if dirty and not a.allow_dirty:
+            print("fcarchive: refusing to record from a dirty working tree", file=sys.stderr)
+            return 2
+        entry = entry_rel(Path(a.entry)) if Path(a.entry).exists() else a.entry
+        prev = latest_record(entry)
+        if prev is None:
+            print(f"fcarchive: no ledger history for {entry}", file=sys.stderr)
+            return 1
+        res = {k: prev.get(k) for k in LEDGER_FIELDS}
+        res.update(archive_commit=head, archive_dirty=dirty, reasons=[a.note], kernels=[],
+                   timestamp=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        p = write_record(res, result=a.status, note=a.note, superseded_by=a.by)
+        emit({"ok": True, "written": [str(p.relative_to(ROOT))]})
+        return 0
+    if a.cmd == "check-pin":
+        res = check_pin(rev=a.rev)
+        emit(res)
+        return 0 if res["ok"] else 1
+    if a.cmd == "bump-fc":
+        res = bump_fc(a.commit, a.paranoid, a.dry_run, a.allow_toolchain_change)
+        emit(res, a.out)
+        return 0 if res["ok"] else 1
+    return 2
 
 
 if __name__ == "__main__":
