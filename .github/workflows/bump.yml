@@ -68,6 +68,7 @@ jobs:
 
       - name: App token (contents + pull requests on this repository only)
         id: app
+        if: hashFiles('out/branch') != ''
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.BUMP_APP_CLIENT_ID }}
@@ -76,6 +77,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Open the bump PR
+        if: hashFiles('out/branch') != ''
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         run: base/scripts/ci/bump.sh propose tree out
