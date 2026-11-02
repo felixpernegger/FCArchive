@@ -55,6 +55,31 @@ The allowlist of untrusted paths is `FCArchive/Solutions/**.lean`, `FCArchive/Le
 Why an allowlist: a new top-level file (e.g. a second lakefile, a `.github` workflow) is trusted by
 default, which fails closed.
 
+## CI (M4)
+Workflows are thin wrappers around `scripts/ci/*.sh`. GitHub settings and the trigger/token table
+are in `docs/GITHUB.md`.
+- **PR**: `gate` then `verify`, under `pull_request` with a read-only token and no secrets. Both
+  check out the merge commit as `tree/` and its first parent as `base/`, then run `base/`'s scripts
+  with `FCARCHIVE_ROOT=tree`.
+  - `gate` builds nothing. It runs `ci-gate` and `check-pin`, plus the PR's own unit tests if the
+    author is an allowlisted maintainer on a same-repo branch.
+  - `verify` builds only trusted parts outside the sandbox (`fc_check`, FC utilities), then runs
+    comparator `--paranoid` on `changed` entries.
+- **PR results** (`workflow_run`) holds the write token but checks out only default-branch code. It
+  reads the artifact as data (`comment-body` renders it inert) and comments only after confirming
+  with the API that the PR's head equals the run's head.
+- **main**: re-runs `check-pin`, verifies changed entries (all of them if trusted infrastructure
+  changed or `before` is unknown), writes records, runs `ledger-check`, then pushes `ledger` in a
+  separate final step. That step is the only one with credentials.
+- **bump**: `bump-fc` to FC main, then opens a PR with a GitHub App token. The App is in the
+  allowlist with scope `pin`. Its token is created only after verification, for the propose step.
+- **Caches**: elan, comparator tools, `~/.cache/mathlib`, and FC's build directory keyed per FC
+  commit and toolchain. All are saved only by the `main` workflow, from trusted builds, before any
+  solution is built. PR workflows only restore. The brief's "cache challenge exports per FC commit"
+  isn't possible on route A, because comparator v4.33.0 has no `--challenge-from-export`. The FC
+  build cache is the equivalent: the challenge build then only replays. Export caching comes with
+  `lake comparator`.
+
 ## Sandbox and `.lake` hygiene
 Comparator builds and exports the challenge before the solution, and its trust model assumes the
 solution was never built beforehand. CI therefore runs each entry from a `.lake` restored from a
@@ -89,7 +114,13 @@ notes         = ""
 ```
 
 ## Ledger (invariant 7)
-One JSON file per record: `ledger/records/<YYYY-MM>/<timestamp>-<slug>-<archive sha7>.json`.
+The ledger is the **`ledger` branch**, an orphan branch checked out as a worktree at `ledger/`
+(gitignored on main). It lives there so that `main` can be protected with no bypass at all: the
+main-branch workflow pushes records to `ledger` with the built-in token and never writes to `main`.
+The `ledger` ruleset blocks force-pushes and deletion, and the `ledger guard` workflow checks every
+push. The bootstrap records were *moved* there in M4; they are also still in `main`'s history.
+
+One JSON file per record: `records/<YYYY-MM>/<timestamp>-<slug>-<archive sha7>.json` on that branch.
 Files are created exclusively and never overwritten. Using one file per record avoids merge
 conflicts and makes "append-only" checkable: `validate --base` rejects any change under `ledger/`
 other than an added, well-formed record whose file name equals its id.
@@ -151,6 +182,9 @@ No real `needs-repair` case exists in that history (same toolchain and Mathlib);
 - The root is `FCArchive/` rather than `Archive/`, because Mathlib defines a library `Archive`.
 - There are no generated challenge modules: `challenge_module` names the FC module directly (M2).
 - The core of `validate`/`verify` landed in M2, because the negative suite needs entry-level checks.
+- The ledger is a separate branch (`ledger`), not a directory on `main`, so `main` needs no bypass.
+- Comparator's Landlock floor is ABI 3, not the local ABI 8: CI kernels are older, and seccomp covers
+  what Landlock can't (reasoning in `scripts/comparator`).
 - `bump-fc` re-verifies all entries when FC's Util, ForMathlib, manifest or toolchain change, not only
   entries whose FC file changed.
 - `scaffold` copies the FC file verbatim, including FC's own proofs and the `sorry`s of non-target

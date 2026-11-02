@@ -52,8 +52,9 @@ upstream repository.
    including reducibility hints (`def` vs `abbrev`), is rejected.
 6. **Axioms.** `permitted_axioms = ["propext", "Quot.sound", "Classical.choice"]`, nothing else. This
    rejects `native_decide`, `bv_decide`, etc. by design.
-7. **Ledger is append-only.** Verification results go to `ledger/records/`. Existing record files are
-   never modified or deleted. A status change (`stale`, `needs-repair`, `superseded`) is a *new*
+7. **Ledger is append-only.** Verification results go to the **`ledger` branch** (checked out as a
+   worktree at `ledger/`, gitignored on main; `git worktree add ledger ledger`), under `records/`.
+   Only the main-branch workflow appends; existing record files are never modified or deleted. A status change (`stale`, `needs-repair`, `superseded`) is a *new*
    record that references the record it supersedes.
 
 ## Layout
@@ -64,8 +65,9 @@ upstream repository.
 | `FCArchive/Lemmas/**.lean` | untrusted | helper lemmas; never import FC problem modules |
 | `entries/<fc path>.toml` | untrusted | metadata: FC module, theorem names, authors, provenance (incl. AI assistance), source link |
 | `comparator/<fc path>.json` | trusted, generated | comparator configs; `challenge_module` is the FC module itself |
-| `ledger/records/**.json` | trusted, append-only | verification records |
-| `scripts/` | trusted | `fcarchive` CLI (Python 3 stdlib only), comparator wrapper |
+| `ledger/` (branch `ledger`) | trusted, append-only | verification records, `records/<YYYY-MM>/<id>.json` |
+| `.github/` | trusted | workflows, `maintainers.json` (allowlist by numeric id), `CODEOWNERS` |
+| `scripts/` | trusted | `fcarchive` CLI (Python 3 stdlib only), comparator wrapper, `ci/*.sh` (all CI logic) |
 | `tools/` | trusted | `versions.env` pins, `install.sh` (→ `.tools/`), `FCCheck.lean` (`fc_check`) |
 | `tests/` | trusted | `negative.py`, `FCArchiveTest/Cases` (negative solutions), `FCArchiveTest/Fixtures` (stand-in FC files) |
 
@@ -96,7 +98,8 @@ scripts/fcarchive check-pin [--rev R]  # official URL, reachable from FC main, m
 scripts/fcarchive bump-fc COMMIT [--dry-run] [--paranoid] [--allow-toolchain-change]
 scripts/comparator CONFIG [--paranoid] # sandboxed comparator; exit 0 accept / 1 reject / 2 cannot run
 
-python3 -I tests/test_fcarchive.py     # unit tests (fast; one network fetch of FC main)
+python3 -I tests/test_fcarchive.py     # unit tests incl. workflow security policy (fast; one fetch of FC main)
+scripts/ci/{sandbox,setup,pr,main,bump,comment,ledger-guard}.sh   # CI jobs, runnable locally (docs/GITHUB.md §9)
 tests/negative.py                      # negative suite (~12 min); every case rejected bar documented accepts
 ```
 
@@ -105,7 +108,9 @@ tests/negative.py                      # negative suite (~12 min); every case re
 Results: `ok`, `rejected` (never accepted), `stale` (FC's statement or definitions moved away from the
 solution), `needs-repair` (statement unchanged, proof broke), `superseded`, `error` (infrastructure;
 never a verdict about the proof). Generated configs may change in a PR only if they equal regeneration.
-In CI, run the *base* revision's `scripts/` against the PR tree, never the PR's own scripts.
+In CI the *base* revision's code judges the PR tree (`FCARCHIVE_ROOT=<tree>`); a PR's own code runs
+outside the sandbox only for allowlisted maintainers on same-repo branches (their unit tests).
+Credentials appear only in final push steps, never while untrusted Lean runs. GitHub settings: `docs/GITHUB.md`.
 
 ## Tool pins
 
@@ -114,9 +119,12 @@ In CI, run the *base* revision's `scripts/` against the PR tree, never the PR's 
 - Comparator route A, pinned in `tools/versions.env`: `leanprover/comparator` `v4.33.0` and
   `leanprover/lean4export` `v4.33.0` (both rebuilt on 4.33.1), `Zouuup/landrun` `ec104f6e`,
   Go `1.27.3` (sha256-checked), nanoda `8de7e0c4` (master; v0.3.2 cannot parse export format 3.1.0).
-- `scripts/comparator` fails closed: Landlock ABI ≥ 8, a live sandbox probe (write outside the
-  allowed path must fail), and `systemd-run --user` with `RestrictAddressFamilies=~AF_UNIX AF_INET
-  AF_INET6`, which covers what ABI 8 cannot restrict (pathname UNIX sockets, UDP).
+- `scripts/comparator` fails closed: Landlock ABI ≥ 3 (filesystem writes + truncation; rationale in
+  the script), a live sandbox probe (write outside the allowed path must fail), and systemd-run with
+  `RestrictAddressFamilies=~AF_UNIX AF_INET AF_INET6` (covers every socket path Landlock may not).
+  `COMPARATOR_SYSTEMD=user` locally, `system` in CI (`sudo -n systemd-run --uid=…`, PrivateNetwork=yes).
+- Actions pinned by SHA in `.github/workflows/` (checkout v7.0.1, cache v6.1.0, upload-artifact v7.0.2,
+  download-artifact v8.0.2, create-github-app-token v3.3.0); elan v4.2.4 sha256-pinned in `tools/versions.env`.
 - **Never pass `--inadvisably-no-sandbox`** (lake comparator) or a fake landrun outside local trusted
   development, and never in CI.
 
