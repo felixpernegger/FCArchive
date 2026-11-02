@@ -361,6 +361,18 @@ class Repo(unittest.TestCase):
         self.fa.generate(check=False)
         self.assertFalse(self.gate(1)["ok"])
 
+    def test_previously_ok_skips_error_records(self):
+        e = "entries/Wikipedia/CarmichaelTotient.toml"
+        for r in ("ok", "error", "error"):
+            res = self._fake_result()
+            res["result"] = r
+            self.fa.write_record(res)
+        self.assertTrue(self.fa.previously_ok(e))  # errors say nothing about the proof
+        res = self._fake_result()
+        res["result"] = "rejected"
+        self.fa.write_record(res)
+        self.assertFalse(self.fa.previously_ok(e))
+
 
 class Pin(unittest.TestCase):
     """Static parts of the pin check, on copies of lakefile/manifest; one fetch of FC main."""
@@ -434,6 +446,37 @@ class Scaffold(unittest.TestCase):
     def test_find_declaring_file(self):
         hits = fa.find_fc_files_declaring("CarmichaelTotient.carmichealTotientFor_odd")
         self.assertIn(fa.FC_PROBLEMS / "Wikipedia" / "CarmichaelTotient.lean", hits)
+
+
+class Wrapper(unittest.TestCase):
+    """scripts/comparator: only a comparator that demonstrably started can reject."""
+
+    def setUp(self):
+        from importlib.machinery import SourceFileLoader
+        self.w = SourceFileLoader("comparator_wrapper", str(REPO / "scripts" / "comparator")).load_module()
+        self.w.preflight = lambda env: None
+        self.w.tool = lambda name: f"/abs/{name}"
+        self.w.sandbox_env = lambda: {}
+        self.cfg = REPO / "comparator" / "Wikipedia" / "CarmichaelTotient.json"
+
+    def run_with(self, rc, out):
+        self.w.systemd_run = lambda cmd, env, **kw: subprocess.CompletedProcess(cmd, rc, out, None)
+        return self.w.run_standalone(self.cfg, False, 60)
+
+    def test_exit_codes(self):
+        start = "Building FormalConjectures.Wikipedia.CarmichaelTotient\n"
+        self.assertEqual(self.run_with(0, start + "Your solution is okay!\n"), 0)
+        self.assertEqual(self.run_with(1, start + "uncaught exception: Illegal axiom detected: 'x'\n"), 1)
+        self.assertEqual(self.run_with(1, "Failed to find executable lake: No such file or directory\n"), 2)
+
+    def test_commands_are_absolute(self):
+        seen = []
+        def fake(cmd, env, **kw):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", None)
+        self.w.systemd_run = fake
+        self.w.run_standalone(self.cfg, False, 60)
+        self.assertTrue(all(os.path.isabs(c[0]) for c in seen), seen)
 
 
 class Workflows(unittest.TestCase):

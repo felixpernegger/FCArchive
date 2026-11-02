@@ -69,6 +69,16 @@ def tool(name: str) -> str:
     return str(path.resolve())
 
 
+def lake_bin() -> str:
+    """Absolute path of `lake` (the elan proxy). `sudo` resets PATH, so in system mode systemd-run
+    would not find a bare `lake`; never pass bare command names to systemd_run."""
+    cand = ELAN_BIN / "lake"
+    path = str(cand) if os.access(cand, os.X_OK) else shutil.which("lake")
+    if not path:
+        raise CannotRun("lake not found (install elan)")
+    return os.path.abspath(path)  # not resolve(): elan proxies dispatch on their own name
+
+
 def sandbox_env() -> dict:
     return {
         "PATH": f"{TOOLS_BIN}:{ELAN_BIN}:/usr/bin:/bin",
@@ -127,6 +137,10 @@ def preflight(env: dict) -> None:
             raise CannotRun("sandbox probe wrote outside its writable path")
         if "socket-allowed" in r.stdout:
             raise CannotRun(f"socket family filter not effective: {r.stdout.strip()}")
+    # The real command is `lake env comparator …` through the same systemd-run: prove it can start.
+    r = systemd_run([lake_bin(), "--version"], env, capture_output=True, text=True)
+    if r.returncode != 0 or "Lake version" not in r.stdout:
+        raise CannotRun(f"lake does not start under systemd-run: {(r.stdout + r.stderr).strip()[:300]}")
 
 
 def load_config(path: Path) -> dict:
@@ -155,10 +169,18 @@ def run_standalone(config: Path, paranoid: bool, timeout: int) -> int:
     with tempfile.NamedTemporaryFile("w", suffix=".json", dir=CODE_ROOT / ".tools", delete=False) as f:
         json.dump(cfg, f)
     try:
-        r = systemd_run(["lake", "env", tool("comparator"), f.name], env, timeout=timeout)
+        r = systemd_run([lake_bin(), "env", tool("comparator"), f.name], env, timeout=timeout,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     finally:
         os.unlink(f.name)
-    return 0 if r.returncode == 0 else 1
+    sys.stdout.write(r.stdout)
+    if r.returncode == 0:
+        return 0
+    # Only a comparator that demonstrably started can reject; anything earlier is "cannot run".
+    if f"Building {cfg['challenge_module']}" not in r.stdout:
+        print("comparator: cannot run: comparator did not start", file=sys.stderr)
+        return 2
+    return 1
 
 
 def run_lake(config: Path, paranoid: bool, timeout: int) -> int:
