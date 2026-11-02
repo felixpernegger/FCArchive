@@ -73,6 +73,12 @@ are in `docs/GITHUB.md`.
   separate final step. That step is the only one with credentials.
 - **bump**: `bump-fc` to FC main, then opens a PR with a GitHub App token. The App is in the
   allowlist with scope `pin`. Its token is created only after verification, for the propose step.
+- **trusted paths** (`pull_request_target`, main's code, never PR code): fetches the PR's changed
+  files from the API and checks the same path rules as `gate` (shared `classify_changes`).
+  Changed comparator configs must equal what the PR's own entries generate; those files are fetched
+  from the API as data. The result is posted as a check run by the archive's App and required with
+  that App as the source. This is the unforgeable boundary: `gate` and `verify` run from the PR's
+  own workflow file and can be faked by a malicious PR.
 - **Caches**: elan, comparator tools, `~/.cache/mathlib`, and FC's build directory keyed per FC
   commit and toolchain. All are saved only by the `main` workflow, from trusted builds, before any
   solution is built. PR workflows only restore. The brief's "cache challenge exports per FC commit"

@@ -17,6 +17,7 @@ Commands:
   ledger-history          the whole ledger branch is linear, append-only and well-formed
   comment-body DIR        PR comment markdown from a (untrusted) results artifact
   bump-pr-body REPORT     PR description for a bump-fc report
+  trusted-paths ...       unforgeable trusted-paths verdict from the GitHub API file list
 
 Environment: FCARCHIVE_ROOT=<tree> judges that tree with this file's code (CI: base code, PR tree).
 
@@ -516,36 +517,43 @@ def changes_since(base: str, repo: Path | None = None) -> list[Change]:
 PIN_FILES = frozenset({"lakefile.toml", "lake-manifest.json", "lean-toolchain"})
 
 
-def check_trusted_paths(base: str, allow_trusted: bool | frozenset = False) -> dict:
-    """Invariant 3. Contributors may add/modify untrusted files only (regular files, no symlinks).
-    Generated files may change only if they equal regeneration; the ledger never changes in a PR.
-    `allow_trusted`: True for a full maintainer, a set of paths for a scoped one (the bump bot)."""
+def classify_changes(changes: list[Change], allow_trusted: bool | frozenset = False) -> dict:
+    """The path rules of invariant 3, shared by the PR gate (git diff) and the unforgeable
+    trusted-paths check (GitHub API file list). `mode` may be None when the source cannot tell."""
     def allowed(path: str) -> bool:
         return allow_trusted is True or (isinstance(allow_trusted, frozenset) and path in allow_trusted)
 
-    violations, notes = [], []
-    changes = changes_since(base)
-    generated_changed = False
+    violations, notes, generated = [], [], []
     for c in changes:
         cls = path_class(c.path)
         if cls == "untrusted":
             if c.status == "D":
                 (notes if allow_trusted is True else violations).append(
                     f"{c.path}: deleting entries or solutions is a maintainer action")
-            elif c.mode not in ("100644", "100755"):
+            elif c.mode is not None and c.mode not in ("100644", "100755"):
                 violations.append(f"{c.path}: must be a regular file (mode {c.mode})")
         elif cls == "generated":
-            generated_changed = True
+            generated.append(c)
         elif cls == "ledger":
             violations.append(f"{c.path}: ledger records are written only by the main-branch workflow")
         else:
             (notes if allowed(c.path) else violations).append(f"{c.path}: trusted path changed")
+    return {"violations": violations, "notes": notes, "generated": generated}
+
+
+def check_trusted_paths(base: str, allow_trusted: bool | frozenset = False) -> dict:
+    """Invariant 3. Contributors may add/modify untrusted files only (regular files, no symlinks).
+    Generated files may change only if they equal regeneration; the ledger never changes in a PR.
+    `allow_trusted`: True for a full maintainer, a set of paths for a scoped one (the bump bot)."""
+    changes = changes_since(base)
+    cl = classify_changes(changes, allow_trusted)
+    violations, notes = cl["violations"], cl["notes"]
     gen = generate(check=True)
     if not gen["ok"]:
         violations += [f"generated files out of date: {x['action']} {x['path']}" for x in gen["changes"]]
         violations += gen["errors"]
     return {"ok": not violations, "base": base, "violations": violations, "maintainer_notes": notes,
-            "generated_changed": generated_changed,
+            "generated_changed": bool(cl["generated"]),
             "changed": [{"status": c.status, "path": c.path, "class": path_class(c.path)} for c in changes]}
 
 
@@ -1117,7 +1125,7 @@ def _fence(text: str, limit: int = 4000) -> str:
     return f"~~~text\n{text}\n~~~"
 
 
-def comment_body(gate: dict | None, verify: dict | None) -> str:
+def comment_body(gate: dict | None, verify: dict | None, selftest: dict | None = None) -> str:
     """Markdown for the PR comment. Everything in the artifact is untrusted data: only enum values
     and pattern-checked entry paths are rendered as markdown, everything else goes in fences."""
     lines = ["<!-- fcarchive-results -->", "## FC archive verification", ""]
@@ -1134,6 +1142,10 @@ def comment_body(gate: dict | None, verify: dict | None) -> str:
                 problems += [f"{r.get('entry')}: {x}" for x in r.get("reasons", []) if isinstance(x, str)]
         if problems:
             lines.append(_fence("\n".join(problems[:50])))
+    if isinstance(selftest, dict):
+        lines.append(f"Maintainer self-tests: **{'passed' if selftest.get('ok') is True else 'FAILED'}**")
+        if selftest.get("ok") is not True:
+            lines.append(_fence("\n".join(x for x in selftest.get("tail", []) if isinstance(x, str))))
     lines.append("")
     results = verify.get("results") if isinstance(verify, dict) else None
     if not isinstance(results, list):
@@ -1181,6 +1193,78 @@ def bump_pr_body(report: dict) -> str:
     lines += ["", "Opened by the scheduled `bump` workflow. `stale` / `needs-repair` entries get ledger "
               "records when this merges."]
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------- unforgeable trusted-paths check
+
+_API_STATUS = {"added": "A", "removed": "D", "modified": "M", "changed": "M", "copied": "A"}
+
+
+def api_changes(files: list[dict]) -> list[Change]:
+    """GitHub's `pulls/N/files` entries as Changes. A rename is a delete plus an add."""
+    out = []
+    for f in files:
+        name, status = f.get("filename"), f.get("status")
+        if not isinstance(name, str):
+            raise RepoError(f"bad file entry {f!r}")
+        if status == "renamed":
+            out += [Change("D", str(f.get("previous_filename")), None), Change("A", name, None)]
+        elif status in _API_STATUS:
+            out.append(Change(_API_STATUS[status], name, None))
+        elif status != "unchanged":
+            raise RepoError(f"unknown file status {status!r} for {name}")
+    return out
+
+
+def trusted_paths_from_api(files: list[dict], changed_files: int, author_id: int, head_repo: str,
+                           base_repo: str, contents: Path) -> dict:
+    """Runs in `pull_request_target` with *main's* code and never checks out the PR. The file list
+    comes from the GitHub API; `contents` holds, at the PR head, every changed comparator config and
+    its entry (fetched by the caller as data). Allowlist: main's .github/maintainers.json."""
+    data = json.loads((ROOT / ".github" / "maintainers.json").read_text())
+    who = next((m for m in data.get("maintainers", []) if m.get("id") == author_id
+                and m.get("scope") in ("all", "pin")), None)
+    allow: bool | frozenset = False
+    if who and head_repo == base_repo:
+        allow = True if who["scope"] == "all" else PIN_FILES
+    violations = []
+    if changed_files != len(files):
+        violations.append(f"GitHub listed {len(files)} of {changed_files} changed files; refusing to judge")
+    changes = api_changes(files)
+    cl = classify_changes(changes, allow)
+    violations += cl["violations"]
+    # Generated configs must equal what the PR's own entries generate (the gate checks this too, but
+    # the gate runs from the PR's workflow file and can be faked).
+    for c in cl["generated"]:
+        cfg = contents / c.path
+        rel = Path(c.path).relative_to("comparator").with_suffix("")
+        entry = contents / "entries" / rel.with_suffix(".toml")
+        if c.status == "D":
+            if entry.exists():
+                violations.append(f"{c.path}: deleted although its entry still exists")
+            continue
+        meta = read_entry_meta(entry) if entry.exists() else None
+        thms = meta.get("theorems") if meta else None
+        if not (isinstance(thms, list) and thms and all(isinstance(x, str) for x in thms)):
+            violations.append(f"{c.path}: no readable entry entries/{rel}.toml to generate it from")
+            continue
+        parts = list(rel.parts)
+        t = Target(entry=ENTRIES.joinpath(*parts).with_suffix(".toml"), fc_rel=parts,
+                   fc_module=module_name([FC_ROOT] + parts), fc_source=FC_PROBLEMS.joinpath(*parts).with_suffix(".lean"),
+                   solution=SOLUTIONS.joinpath(*parts).with_suffix(".lean"),
+                   solution_module=module_name(["FCArchive", "Solutions"] + parts), config=ROOT / c.path)
+        if not cfg.exists() or cfg.read_text() != render_json(make_config(t, thms)):
+            violations.append(f"{c.path}: differs from the config generated from its entry")
+    # An entry change must come with its regenerated config (or the config is unchanged and still right).
+    changed_cfgs = {c.path for c in cl["generated"]}
+    for c in changes:
+        if c.status != "D" and path_class(c.path) == "untrusted" and c.path.startswith("entries/"):
+            cfg_path = "comparator/" + str(Path(c.path).relative_to("entries").with_suffix(".json"))
+            if cfg_path not in changed_cfgs:
+                violations.append(f"{c.path}: changed without regenerating {cfg_path}")
+    return {"ok": not violations, "maintainer": who["login"] if who else None,
+            "same_repo": head_repo == base_repo, "violations": violations, "maintainer_notes": cl["notes"],
+            "files": len(files)}
 
 
 # ---------------------------------------------------------------------------- CLI
@@ -1250,6 +1334,13 @@ def main(argv: list[str] | None = None) -> int:
     cb.add_argument("dir", type=Path)
     bb = sub.add_parser("bump-pr-body", help="render the bump PR description from a bump-fc report")
     bb.add_argument("report", type=Path)
+    tp = sub.add_parser("trusted-paths", help="unforgeable check from the GitHub API file list (main's code)")
+    tp.add_argument("--files", type=Path, required=True, help="JSON list from pulls/N/files")
+    tp.add_argument("--changed-files", type=int, required=True, help="pull.changed_files")
+    tp.add_argument("--contents", type=Path, required=True, help="dir with PR-head copies of changed configs+entries")
+    tp.add_argument("--author-id", type=int, required=True)
+    tp.add_argument("--head-repo", required=True)
+    tp.add_argument("--base-repo", required=True)
     a = ap.parse_args(argv)
 
     try:
@@ -1350,11 +1441,17 @@ def run(a) -> int:
                 return json.loads((a.dir / name).read_text())
             except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                 return None
-        sys.stdout.write(comment_body(load_json("gate.json"), load_json("verify.json")) + "\n")
+        sys.stdout.write(comment_body(load_json("gate.json"), load_json("verify.json"),
+                                      load_json("selftest.json")) + "\n")
         return 0
     if a.cmd == "bump-pr-body":
         sys.stdout.write(bump_pr_body(json.loads(a.report.read_text())) + "\n")
         return 0
+    if a.cmd == "trusted-paths":
+        res = trusted_paths_from_api(json.loads(a.files.read_text()), a.changed_files, a.author_id,
+                                     a.head_repo, a.base_repo, a.contents)
+        emit(res)
+        return 0 if res["ok"] else 1
     if a.cmd == "bump-fc":
         res = bump_fc(a.commit, a.paranoid, a.dry_run, a.allow_toolchain_change)
         emit(res, a.out)

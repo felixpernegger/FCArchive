@@ -111,6 +111,9 @@ never a verdict about the proof). Generated configs may change in a PR only if t
 In CI the *base* revision's code judges the PR tree (`FCARCHIVE_ROOT=<tree>`); a PR's own code runs
 outside the sandbox only for allowlisted maintainers on same-repo branches (their unit tests).
 Credentials appear only in final push steps, never while untrusted Lean runs. GitHub settings: `docs/GITHUB.md`.
+PR workflows run from the PR's own workflow files, so `gate`/`verify` are advisory against malice; the
+unforgeable checks are `trusted-paths` (pull_request_target, main's code, API data, posted by the App)
+and the ledger (main only). Never let `pull_request_target` check out or run PR code (unit-tested).
 
 ## Tool pins
 

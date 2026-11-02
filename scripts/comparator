@@ -166,7 +166,7 @@ def run_standalone(config: Path, paranoid: bool, timeout: int) -> int:
         cfg["enable_nanoda"] = True
         tool("nanoda_bin")
     cfg.setdefault("enable_nanoda", False)
-    with tempfile.NamedTemporaryFile("w", suffix=".json", dir=CODE_ROOT / ".tools", delete=False) as f:
+    with tempfile.NamedTemporaryFile("w", prefix="comparator-", suffix=".json", delete=False) as f:
         json.dump(cfg, f)
     try:
         r = systemd_run([lake_bin(), "env", tool("comparator"), f.name], env, timeout=timeout,
