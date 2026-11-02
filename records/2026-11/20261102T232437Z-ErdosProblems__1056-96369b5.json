@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "20261102T232437Z-ErdosProblems__1056-96369b5",
+  "entry": "entries/ErdosProblems/1056.toml",
+  "fc_module": "FormalConjectures.ErdosProblems.«1056»",
+  "declarations": [
+    "Erdos1056.erdos_1056.variants.k2",
+    "Erdos1056.erdos_1056.variants.k3"
+  ],
+  "fc_commit": "7bdc4a42f24c0316f81c73b26121794b2bed96a3",
+  "archive_commit": "96369b5d86e0b8ae49e2df3b8182c0d2464e14c4",
+  "archive_dirty": false,
+  "lean_toolchain": "leanprover/lean4:v4.33.1",
+  "kernels": [
+    {
+      "name": "lean",
+      "version": "leanprover/lean4:v4.33.1"
+    },
+    {
+      "name": "nanoda",
+      "version": "8de7e0c4ed3052745a7f8725164efd9e76d84c56"
+    }
+  ],
+  "backend": {
+    "kind": "standalone-comparator",
+    "comparator": "3927ad383f208ae977c340a91c48ac9b497d2097",
+    "lean4export": "15f6055e299ad5b89345e533cc2192f4cc00f659",
+    "landrun": "ec104f6edc1e14d7fec6d31146f1ec6f9c192c5a"
+  },
+  "result": "ok",
+  "reasons": [],
+  "timestamp": "2026-11-02T23:24:37Z",
+  "statement_fingerprint": {
+    "method": "placeholder:fc-source-sha256",
+    "value": "85edda291ce75626334ccfabac451904c33d07b56c6003060310ecd2881e645b"
+  },
+  "supersedes": "20261102T230649Z-ErdosProblems__1056-3084234"
+}

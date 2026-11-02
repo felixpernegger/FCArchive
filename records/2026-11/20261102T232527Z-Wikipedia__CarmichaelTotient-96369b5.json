@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "20261102T232527Z-Wikipedia__CarmichaelTotient-96369b5",
+  "entry": "entries/Wikipedia/CarmichaelTotient.toml",
+  "fc_module": "FormalConjectures.Wikipedia.CarmichaelTotient",
+  "declarations": [
+    "CarmichaelTotient.carmichealTotientFor_odd"
+  ],
+  "fc_commit": "7bdc4a42f24c0316f81c73b26121794b2bed96a3",
+  "archive_commit": "96369b5d86e0b8ae49e2df3b8182c0d2464e14c4",
+  "archive_dirty": false,
+  "lean_toolchain": "leanprover/lean4:v4.33.1",
+  "kernels": [
+    {
+      "name": "lean",
+      "version": "leanprover/lean4:v4.33.1"
+    },
+    {
+      "name": "nanoda",
+      "version": "8de7e0c4ed3052745a7f8725164efd9e76d84c56"
+    }
+  ],
+  "backend": {
+    "kind": "standalone-comparator",
+    "comparator": "3927ad383f208ae977c340a91c48ac9b497d2097",
+    "lean4export": "15f6055e299ad5b89345e533cc2192f4cc00f659",
+    "landrun": "ec104f6edc1e14d7fec6d31146f1ec6f9c192c5a"
+  },
+  "result": "ok",
+  "reasons": [],
+  "timestamp": "2026-11-02T23:25:27Z",
+  "statement_fingerprint": {
+    "method": "placeholder:fc-source-sha256",
+    "value": "d821ac4fd6dd735edd31a0d020161b9ab795a843043905c50ff765b6f430160b"
+  },
+  "supersedes": "20261102T230716Z-Wikipedia__CarmichaelTotient-3084234"
+}
