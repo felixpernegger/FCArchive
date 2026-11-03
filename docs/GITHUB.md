@@ -21,6 +21,10 @@ Create the `ledger` branch **before** the first push to `main`, because the main
   `actions/checkout@*, actions/cache/*, actions/upload-artifact@*, actions/download-artifact@*,
   actions/create-github-app-token@*`. `actions/cache/*` covers the `restore` and `save` sub-actions.
   Turn on **"Require actions to be pinned to a full-length commit SHA"**; all workflows already pin by SHA.
+  The settings form re-ticked both boxes on save (2026-11-03); the API sets them reliably:
+  `gh api -X PUT repos/<owner>/<repo>/actions/permissions/selected-actions --input -` with
+  `{"github_owned_allowed": false, "verified_allowed": false, "patterns_allowed": [<the list above>]}`.
+  Check with `gh api repos/<owner>/<repo>/actions/permissions/selected-actions`.
 - **Fork pull request workflows:** while the repository is **private**, GitHub doesn't run workflows
   for fork PRs at all (and the approval setting doesn't apply). When it goes public, require approval
   for **all external contributors**: PR jobs run untrusted Lean inside comparator's sandbox, and
@@ -123,22 +127,21 @@ every outside PR yourself.
 Required checks for merging: `gate`, `verify`, and (once the App exists) `trusted-paths` with source
 = the App.
 
-## 8. Things I could not test from here
+## 8. Status of the setup (2026-11-03)
 
-- **No workflow has run on GitHub.** Everything they call was run locally: `scripts/ci/pr.sh gate|verify`,
-  `main.sh record`, `bump.sh run`, `ledger-guard.sh`, `sandbox.sh`, `comment-body`. The GitHub-only
-  steps are untested: artifact upload/download, the API calls in `comment.sh` and `bump.sh propose`,
-  the App token, and the cache save/restore pairing.
-- **`COMPARATOR_SYSTEMD=system`**, the CI sandbox mode (`sudo -n systemd-run --uid=… PrivateNetwork=yes`),
-  needs passwordless sudo, which this machine doesn't have. If it can't run, `sandbox.sh` and the
-  wrapper's preflight fail closed.
-- **The runner kernel's Landlock ABI** is unknown until the first run; `sandbox.sh` prints it. Below
-  ABI 3 the workflows fail closed. See `scripts/comparator` for why 3 is the floor.
-- **Workflow syntax:** `actionlint` was not run, because installing it was not permitted in this session.
-  Run it once locally:
+Tested on GitHub (runner kernel Landlock ABI 8, `COMPARATOR_SYSTEMD=system`):
+- `PR`: `gate` (incl. maintainer self-tests) and `verify` (comparator, Lean kernel + nanoda);
+  artifact upload/download; the `PR results` comment.
+- `trusted paths`: App token, API file listing, the check run posted by `fcarchive-bot`; it is
+  required in the `main` ruleset with the App as its only source.
+- `main`: records to the `ledger` branch; `ledger guard`; cache save/restore.
+- `bump` (dispatched): no FC change at the time, so `bump.sh propose` and a bump PR are still untested.
+- `actionlint` v1.7.12: no findings. Rerun after workflow edits:
   `GOBIN=$PWD/.tools/bin .tools/go/bin/go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 && .tools/bin/actionlint`.
-  `tests/test_fcarchive.py` checks the security rules: SHA pins, no `${{ }}` in `run:`, no
-  `pull_request_target`, explicit permissions, no persisted credentials, and no cache saves in PR workflows.
+
+`tests/test_fcarchive.py` checks the workflow security rules: SHA pins, no `${{ }}` in `run:`,
+`pull_request_target` only in `trusted-paths.yml` and without PR checkout, explicit permissions, no
+persisted credentials, and no cache saves in PR workflows.
 
 ## 9. Running CI locally
 
