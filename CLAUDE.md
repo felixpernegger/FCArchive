@@ -97,6 +97,7 @@ scripts/fcarchive ledger-mark ENTRY --status stale|needs-repair|superseded --not
 scripts/fcarchive check-pin [--rev R]  # official URL, reachable from FC main, manifest + toolchain = FC's
 scripts/fcarchive bump-fc COMMIT [--dry-run] [--paranoid] [--allow-toolchain-change]
 scripts/comparator CONFIG [--paranoid] # sandboxed comparator; exit 0 accept / 1 reject / 2 cannot run
+scripts/harvest.py all                 # M5: classify FC's formal_proof links -> docs/HARVEST.md (hours; local only)
 
 python3 -I tests/test_fcarchive.py     # unit tests incl. workflow security policy (fast; one fetch of FC main)
 scripts/ci/{sandbox,setup,pr,main,bump,comment,ledger-guard}.sh   # CI jobs, runnable locally (docs/GITHUB.md §9)

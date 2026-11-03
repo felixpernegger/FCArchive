@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -484,6 +485,77 @@ class Pin(unittest.TestCase):
         self.edit("lake-manifest.json", '"packagesDir": ".deps"', '"packagesDir": ".lake/packages"')
         r = fa.check_pin(self.mirror)
         self.assertTrue(any("packagesDir" in p for p in r["problems"]), r)
+
+
+class Harvest(unittest.TestCase):
+    """scripts/harvest.py: the pure parts (scan helpers, locating the linked theorem, the port)."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("harvest", REPO / "scripts" / "harvest.py")
+        cls.h = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.h)
+
+    LINKED = """/- Copyright -/
+import FormalConjectures.Util.ProblemImports
+
+/-!
+# Problem
+-/
+
+namespace P1
+-- theorem commented_out : True := trivial
+/-- doc -/
+@[category research solved]
+theorem target_theorem_0 : 1 = 1 := by
+  rfl
+
+section S
+theorem helper : True := trivial
+end S
+end P1
+"""
+
+    def test_namespaces_and_locate(self):
+        code = self.h._blank(self.LINKED)
+        self.assertEqual(self.h.qualify(code, code.index("theorem helper"), "helper"), "P1.helper")
+        self.assertEqual(self.h.qualify(code, 0, "_root_.X.y"), "X.y")
+        link = "https://github.com/a/b/blob/0123/F.lean#L11"
+        self.assertEqual(self.h.locate(self.LINKED, link, "P1.p1"), "P1.target_theorem_0")
+        self.assertEqual(self.h.locate(self.LINKED, "https://github.com/a/b/blob/0123/F.lean", "P1.helper"),
+                         "P1.helper")
+        self.assertIsNone(self.h.locate(self.LINKED, "https://github.com/a/b/blob/0123/F.lean", "P1.nothing"))
+
+    def test_port_source(self):
+        fc = "/- c -/\nmodule\n\npublic import FormalConjecturesUtil\npublic import FormalConjectures.X\n"
+        out = self.h.port_source(self.LINKED, fc, {"P1.p1": "P1.target_theorem_0"})
+        self.assertTrue(out.startswith("module\n\npublic import FormalConjecturesUtil\n"
+                                       "public import FormalConjectures.X\n"))
+        self.assertNotIn("ProblemImports", out)
+        self.assertLess(out.index("# Problem"), out.index("@[expose] public section"))
+        self.assertLess(out.index("@[expose] public section"), out.index("namespace P1"))
+        self.assertTrue(out.rstrip().endswith("alias _root_.P1.p1 := _root_.P1.target_theorem_0"))
+
+    def test_classify_log(self):
+        start = "Building FormalConjectures.X\n"
+        self.assertEqual(self.h.classify_log(0, start)[0], "exact")
+        self.assertEqual(self.h.classify_log(1, start + "uncaught exception: theorem statement do not match\n")[0],
+                         "equivalent-only")
+        self.assertEqual(self.h.classify_log(1, start + "Const does not match between challenge and target\n")[0],
+                         "equivalent-only")
+        self.assertEqual(self.h.classify_log(1, start + "uncaught exception: Illegal axiom detected: 'sorryAx'\n"),
+                         ("broken", "uncaught exception: Illegal axiom detected: 'sorryAx'"))
+        self.assertEqual(self.h.classify_log(1, start + "error: F.lean:1:2: unknown identifier\n")[0], "broken")
+        self.assertEqual(self.h.classify_log(2, "comparator: cannot run: x\n")[0], "error")
+
+    def test_missing_imports(self):
+        linked = ("module\npublic import Mathlib.Gone\nimport FormalConjectures.Util.ProblemImports\n"
+                  "import FormalConjectures.ErdosProblems.«1»\nimport Fork.Helper\n-- import Fork.Commented\n")
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / ".deps" / "fc" / "FormalConjectures" / "ErdosProblems").mkdir(parents=True)
+            (Path(d) / ".deps" / "fc" / "FormalConjectures" / "ErdosProblems" / "1.lean").write_text("")
+            with mock.patch.object(self.h, "ROOT", Path(d)):
+                self.assertEqual(self.h.missing_imports(linked), ["Fork.Helper"])
 
 
 class Scaffold(unittest.TestCase):
