@@ -56,32 +56,25 @@ class CannotRun(Exception):
     pass
 
 
-def dot_lake() -> Path | None:
+def dot_lake() -> Path:
     """The project's `.lake`, which sandboxed builds may write; dependencies must live elsewhere."""
     lake_dir = ROOT / ".lake"
     try:
-        lakefile = tomllib.loads((ROOT / "lakefile.toml").read_text()).get("packagesDir") or ".lake/packages"
-        manifest = json.loads((ROOT / "lake-manifest.json").read_text()).get("packagesDir") or ".lake/packages"
+        lakefile = tomllib.loads((ROOT / "lakefile.toml").read_text()).get("packagesDir")
+        manifest = json.loads((ROOT / "lake-manifest.json").read_text()).get("packagesDir")
     except (OSError, ValueError) as e:
         raise CannotRun(f"cannot read the workspace configuration: {e}")
-    if lakefile != manifest:
-        raise CannotRun(f"packagesDir must agree: lakefile {lakefile!r}, manifest {manifest!r}")
+    if not lakefile or lakefile != manifest:
+        raise CannotRun(f"packagesDir must be set and agree: lakefile {lakefile!r}, manifest {manifest!r}")
     pkgs = (ROOT / lakefile).resolve()
+    if pkgs.is_relative_to(lake_dir.resolve()) or not pkgs.is_dir():
+        raise CannotRun(f"packagesDir {pkgs} must be an existing directory outside {lake_dir}")
     if lake_dir.is_symlink():
         raise CannotRun(f"{lake_dir} is a symlink")
-    if pkgs.is_relative_to(lake_dir.resolve()):
-        # Transitional, until the tree moves its dependencies to .deps: they must not be deleted.
-        # The next change makes this an error.
-        print("comparator: warning: dependencies inside .lake; not wiping it", file=sys.stderr)
-        return None
-    if not pkgs.is_dir():
-        raise CannotRun(f"packagesDir {pkgs} must be an existing directory outside {lake_dir}")
     return lake_dir
 
 
-def wipe(lake_dir: Path | None) -> None:
-    if lake_dir is None:
-        return
+def wipe(lake_dir: Path) -> None:
     try:
         shutil.rmtree(lake_dir)
     except FileNotFoundError:

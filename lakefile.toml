@@ -1,5 +1,8 @@
 name = "fc_archive"
 defaultTargets = ["FCArchiveLemmas"]
+# Dependencies live outside `.lake`: comparator lets a solution build write all of `.lake`, and the
+# wrapper wipes `.lake` around every run. `.deps` is readable but not writable inside the sandbox.
+packagesDir = ".deps"
 
 [leanOptions]
 autoImplicit = false

@@ -125,6 +125,7 @@ and the ledger (main only). Never let `pull_request_target` check out or run PR 
 - `scripts/comparator` fails closed: Landlock ABI ≥ 3 (filesystem writes + truncation; rationale in
   the script), a live sandbox probe (write outside the allowed path must fail), and systemd-run with
   `RestrictAddressFamilies=~AF_UNIX AF_INET AF_INET6` (covers every socket path Landlock may not).
+  It requires `packagesDir` outside `.lake` and deletes `.lake` around every run.
   `COMPARATOR_SYSTEMD=user` locally, `system` in CI (`sudo -n systemd-run --uid=…`, PrivateNetwork=yes).
 - Actions pinned by SHA in `.github/workflows/` (checkout v7.0.1, cache v6.1.0, upload-artifact v7.0.2,
   download-artifact v8.0.2, create-github-app-token v3.3.0); elan v4.2.4 sha256-pinned in `tools/versions.env`.
@@ -136,4 +137,7 @@ and the ledger (main only). Never let `pull_request_target` check out or run PR 
 - Don't invent CLI flags or APIs: check `--help` or the source, and record versions here or in `docs/`.
 - Never build untrusted code (solutions, lemmas) outside comparator's sandbox in a `.lake` that is
   later used to build or export a challenge. Every verification starts from a trusted `.lake`.
+- Dependencies live in `.deps/` (`packagesDir`), not `.lake/packages`: comparator lets solution builds
+  write all of `.lake`, which `scripts/comparator` therefore deletes before and after every run.
+  Never move them back (checked by `check-pin` and the wrapper; see docs/DESIGN.md).
 - Small commits with clear messages.

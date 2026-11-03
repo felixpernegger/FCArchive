@@ -479,6 +479,12 @@ class Pin(unittest.TestCase):
         r = fa.check_pin(self.mirror)
         self.assertTrue(any("lean-toolchain" in p for p in r["problems"]), r)
 
+    def test_packages_inside_dot_lake_rejected(self):
+        self.edit("lakefile.toml", 'packagesDir = ".deps"', 'packagesDir = ".lake/packages"')
+        self.edit("lake-manifest.json", '"packagesDir": ".deps"', '"packagesDir": ".lake/packages"')
+        r = fa.check_pin(self.mirror)
+        self.assertTrue(any("packagesDir" in p for p in r["problems"]), r)
+
 
 class Scaffold(unittest.TestCase):
     @unittest.skipUnless(fa.FC_PROBLEMS.exists(), "needs the FC package (lake build)")
@@ -498,6 +504,18 @@ class Wrapper(unittest.TestCase):
         self.w.lake_bin = lambda: "/abs/lake"  # the gate job has no Lean installed
         self.w.sandbox_env = lambda: {}
         self.cfg = REPO / "comparator" / "Wikipedia" / "CarmichaelTotient.json"
+        # A stand-in workspace: the wrapper deletes ROOT/.lake, so never let it see the real one.
+        self.root = Path(tempfile.mkdtemp(prefix="fcarchive-wrapper-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.layout(".deps")
+        self.w.ROOT = self.root
+
+    def layout(self, pkgs, manifest=None):
+        (self.root / "lakefile.toml").write_text(f'name = "x"\npackagesDir = "{pkgs}"\n')
+        (self.root / "lake-manifest.json").write_text(json.dumps({"packagesDir": manifest or pkgs}))
+        (self.root / pkgs).mkdir(parents=True, exist_ok=True)
+        (self.root / ".lake").mkdir(exist_ok=True)
+        (self.root / ".lake" / "left-by-an-earlier-run").write_text("x")
 
     def run_with(self, rc, out):
         self.w.systemd_run = lambda cmd, env, **kw: subprocess.CompletedProcess(cmd, rc, out, None)
@@ -508,6 +526,28 @@ class Wrapper(unittest.TestCase):
         self.assertEqual(self.run_with(0, start + "Your solution is okay!\n"), 0)
         self.assertEqual(self.run_with(1, start + "uncaught exception: Illegal axiom detected: 'x'\n"), 1)
         self.assertEqual(self.run_with(1, "Failed to find executable lake: No such file or directory\n"), 2)
+
+    def test_dot_lake_wiped_before_and_after(self):
+        seen = []
+        def fake(cmd, env, **kw):
+            seen.append(sorted(p.name for p in (self.root / ".lake").glob("*")))
+            (self.root / ".lake").mkdir(exist_ok=True)
+            (self.root / ".lake" / "written-by-the-solution").write_text("x")
+            return subprocess.CompletedProcess(cmd, 0, "", None)
+        self.w.systemd_run = fake
+        self.w.run_standalone(self.cfg, False, 60)
+        self.assertEqual(seen, [[]])
+        self.assertFalse((self.root / ".lake").exists())
+        self.assertTrue((self.root / ".deps").is_dir())
+
+    def test_packages_must_be_outside_dot_lake(self):
+        self.w.systemd_run = lambda cmd, env, **kw: self.fail("must not run")
+        for pkgs, manifest in ((".lake/packages", None), (".deps", ".lake/packages")):
+            with self.subTest(pkgs=pkgs, manifest=manifest):
+                self.layout(pkgs, manifest)
+                with self.assertRaises(self.w.CannotRun):
+                    self.w.run_standalone(self.cfg, False, 60)
+                self.assertTrue((self.root / ".lake" / "left-by-an-earlier-run").exists())
 
     def test_commands_are_absolute(self):
         seen = []
