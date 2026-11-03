@@ -1,0 +1,13 @@
+{
+  "challenge_module": "FormalConjectures.OEIS.«103311»",
+  "solution_module": "FCArchive.Solutions.OEIS.«103311»",
+  "theorem_names": [
+    "OeisA103311.a_abs_eq_fib"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

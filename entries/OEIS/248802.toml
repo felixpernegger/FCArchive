@@ -1,0 +1,12 @@
+fc_module = "FormalConjectures.OEIS.«248802»"
+theorems = ["OeisA248802.a_ten_mul_add_two_eq"]
+source = "https://github.com/mo271/formal-conjectures/blob/a32396489dcb8f86c3549b93aa358ac6a10a3a1f/FormalConjectures/OEIS/248802.wip.lean"
+
+[[authors]]
+name = "Moritz Firsching"
+github = "mo271"
+
+[provenance]
+ai_assistance = "unknown"
+ai_tools = []
+notes = "Ported from https://github.com/mo271/formal-conjectures/blob/a32396489dcb8f86c3549b93aa358ac6a10a3a1f/FormalConjectures/OEIS/248802.wip.lean by scripts/harvest.py (M5): the linked file with the pinned FC file's header and `alias` lines for the FC names. Proof unchanged. The source makes no statement about AI use."

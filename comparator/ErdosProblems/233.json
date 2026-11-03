@@ -1,0 +1,13 @@
+{
+  "challenge_module": "FormalConjectures.ErdosProblems.«233»",
+  "solution_module": "FCArchive.Solutions.ErdosProblems.«233»",
+  "theorem_names": [
+    "Erdos233.erdos_233.variants.lower_bound"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

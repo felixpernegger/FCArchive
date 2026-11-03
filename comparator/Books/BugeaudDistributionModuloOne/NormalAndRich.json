@@ -1,0 +1,14 @@
+{
+  "challenge_module": "FormalConjectures.Books.BugeaudDistributionModuloOne.NormalAndRich",
+  "solution_module": "FCArchive.Solutions.Books.BugeaudDistributionModuloOne.NormalAndRich",
+  "theorem_names": [
+    "BugeaudNormalAndRich.isNormalInBase_iff_isEquidistributedModuloOne",
+    "BugeaudNormalAndRich.isRichInBase_iff_dense"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

@@ -1,0 +1,12 @@
+fc_module = "FormalConjectures.ErdosProblems.«1084»"
+theorems = ["Erdos1084.erdos_1084.variants.upper_d1"]
+source = "https://github.com/Sanexxxx777/formal-conjectures/blob/9e4f3845be122a8fa3190d38543ebdd0a6f25605/FormalConjectures/ErdosProblems/1084.lean"
+
+[[authors]]
+name = "Aleksandr_NFA"
+github = "Sanexxxx777"
+
+[provenance]
+ai_assistance = "unknown"
+ai_tools = []
+notes = "Ported from https://github.com/Sanexxxx777/formal-conjectures/blob/9e4f3845be122a8fa3190d38543ebdd0a6f25605/FormalConjectures/ErdosProblems/1084.lean by scripts/harvest.py (M5): the linked file with the pinned FC file's header. Proof unchanged. The source makes no statement about AI use."

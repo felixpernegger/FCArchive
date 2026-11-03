@@ -1,0 +1,12 @@
+fc_module = "FormalConjectures.Books.BugeaudDistributionModuloOne.NormalAndRich"
+theorems = ["BugeaudNormalAndRich.isNormalInBase_iff_isEquidistributedModuloOne", "BugeaudNormalAndRich.isRichInBase_iff_dense"]
+source = "https://github.com/rwst/formal-conjectures/blob/a522a5352dd28df0b5ef08c213c368b5f6a5df6e/FormalConjectures/Books/BugeaudDistributionModuloOne/NormalAndRich.lean"
+
+[[authors]]
+name = "Ralf Stephan"
+github = "rwst"
+
+[provenance]
+ai_assistance = "unknown"
+ai_tools = []
+notes = "Ported from https://github.com/rwst/formal-conjectures/blob/a522a5352dd28df0b5ef08c213c368b5f6a5df6e/FormalConjectures/Books/BugeaudDistributionModuloOne/NormalAndRich.lean by scripts/harvest.py (M5): the linked file with the pinned FC file's header. Proof unchanged. The source makes no statement about AI use."

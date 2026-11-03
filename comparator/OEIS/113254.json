@@ -1,0 +1,13 @@
+{
+  "challenge_module": "FormalConjectures.OEIS.«113254»",
+  "solution_module": "FCArchive.Solutions.OEIS.«113254»",
+  "theorem_names": [
+    "OeisA113254.a_odd_is_square"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}
