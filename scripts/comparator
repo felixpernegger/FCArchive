@@ -18,6 +18,10 @@ COMPARATOR_SYSTEMD selects the systemd manager:
   user    (default) `systemd-run --user`, for a desktop session.
   system  `sudo -n systemd-run --uid=<us>` plus PrivateNetwork=yes, for CI runners, which have
           passwordless sudo but no user manager.
+comparator gives the sandboxed builds write access to the project's whole `.lake`. So the workspace
+keeps its dependencies outside it (`packagesDir`, checked here), and this wrapper deletes `.lake`
+before and after every run: no run sees what an earlier solution build left behind, and no trusted
+step after a run (fc_check, `lake build`, `lake env`) loads it.
 Minimum Landlock ABI is 3: filesystem writes and truncation (ABI 1-3) are what protect the
 results; every network and UNIX-socket path is closed by the socket-family filter regardless of
 ABI, and what ABI 5/6 add (ioctl on devices, signal/abstract-socket scoping) is denial of service
@@ -32,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 BACKEND = "standalone"
@@ -49,6 +54,40 @@ SYSTEMD_MODE = os.environ.get("COMPARATOR_SYSTEMD", "user")
 
 class CannotRun(Exception):
     pass
+
+
+def dot_lake() -> Path | None:
+    """The project's `.lake`, which sandboxed builds may write; dependencies must live elsewhere."""
+    lake_dir = ROOT / ".lake"
+    try:
+        lakefile = tomllib.loads((ROOT / "lakefile.toml").read_text()).get("packagesDir") or ".lake/packages"
+        manifest = json.loads((ROOT / "lake-manifest.json").read_text()).get("packagesDir") or ".lake/packages"
+    except (OSError, ValueError) as e:
+        raise CannotRun(f"cannot read the workspace configuration: {e}")
+    if lakefile != manifest:
+        raise CannotRun(f"packagesDir must agree: lakefile {lakefile!r}, manifest {manifest!r}")
+    pkgs = (ROOT / lakefile).resolve()
+    if lake_dir.is_symlink():
+        raise CannotRun(f"{lake_dir} is a symlink")
+    if pkgs.is_relative_to(lake_dir.resolve()):
+        # Transitional, until the tree moves its dependencies to .deps: they must not be deleted.
+        # The next change makes this an error.
+        print("comparator: warning: dependencies inside .lake; not wiping it", file=sys.stderr)
+        return None
+    if not pkgs.is_dir():
+        raise CannotRun(f"packagesDir {pkgs} must be an existing directory outside {lake_dir}")
+    return lake_dir
+
+
+def wipe(lake_dir: Path | None) -> None:
+    if lake_dir is None:
+        return
+    try:
+        shutil.rmtree(lake_dir)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        raise CannotRun(f"cannot delete {lake_dir}: {e}")
 
 
 def landlock_abi() -> int:
@@ -166,13 +205,16 @@ def run_standalone(config: Path, paranoid: bool, timeout: int) -> int:
         cfg["enable_nanoda"] = True
         tool("nanoda_bin")
     cfg.setdefault("enable_nanoda", False)
+    lake_dir = dot_lake()
     with tempfile.NamedTemporaryFile("w", prefix="comparator-", suffix=".json", delete=False) as f:
         json.dump(cfg, f)
     try:
+        wipe(lake_dir)
         r = systemd_run([lake_bin(), "env", tool("comparator"), f.name], env, timeout=timeout,
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     finally:
         os.unlink(f.name)
+        wipe(lake_dir)
     sys.stdout.write(r.stdout)
     if r.returncode == 0:
         return 0

@@ -45,7 +45,12 @@ ENTRIES = ROOT / "entries"
 SOLUTIONS = ROOT / "FCArchive" / "Solutions"
 LEMMAS = ROOT / "FCArchive" / "Lemmas"
 COMPARATOR_CONFIGS = ROOT / "comparator"
-FC_PKG = ROOT / ".lake" / "packages" / "formal_conjectures"
+# Lake's packagesDir (moving to .deps, outside .lake: sandboxed builds may write all of .lake).
+try:
+    PACKAGES_DIR = json.loads((ROOT / "lake-manifest.json").read_text()).get("packagesDir") or ".lake/packages"
+except (OSError, ValueError):
+    PACKAGES_DIR = ".lake/packages"
+FC_PKG = ROOT / PACKAGES_DIR / "formal_conjectures"
 FC_PROBLEMS = FC_PKG / "FormalConjectures"
 FC_CHECK = ROOT / ".lake" / "build" / "bin" / "fc_check"
 COMPARATOR = CODE_ROOT / "scripts" / "comparator"
@@ -292,13 +297,10 @@ def check_fc_source(t: Target, r: Report) -> None:
 
 
 def run_fc_check(t: Target, theorems: list[str], r: Report) -> None:
-    if not FC_CHECK.exists():
-        r.fail("fc_check not built (lake build fc_check)")
-        r.data["infrastructure"] = True
-        return
-    # fc_check imports the FC module, so its .olean must exist. The module is trusted (pinned FC, or a
-    # test fixture), so building it outside the sandbox is fine; solutions are never built here.
-    b = subprocess.run(["lake", "build", t.fc_module], cwd=ROOT, capture_output=True, text=True)
+    # fc_check imports the FC module, so its .olean must exist. Both are trusted (pinned FC, or a test
+    # fixture), so building them outside the sandbox is fine; solutions are never built here. fc_check
+    # is rebuilt here because scripts/comparator deletes `.lake` after every run.
+    b = subprocess.run(["lake", "build", "fc_check", t.fc_module], cwd=ROOT, capture_output=True, text=True)
     if b.returncode != 0:
         errs = [l for l in (b.stdout + b.stderr).splitlines() if "error" in l.lower()][:10]
         r.fail(f"cannot build {t.fc_module}: {errs}")
@@ -958,7 +960,7 @@ def scaffold(decl: str, author: str, github: str | None, ai: str, source: str | 
     found = []
     for p in candidates:
         mod = fc_module_of_path(p)
-        subprocess.run(["lake", "build", mod], cwd=ROOT, capture_output=True, text=True)
+        subprocess.run(["lake", "build", "fc_check", mod], cwd=ROOT, capture_output=True, text=True)
         out = subprocess.run(["lake", "env", str(FC_CHECK), mod, decl], cwd=ROOT, capture_output=True, text=True)
         if out.returncode == 2 or not out.stdout.strip():
             continue
