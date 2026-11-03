@@ -576,6 +576,17 @@ class Scaffold(unittest.TestCase):
         hits = fa.find_fc_files_declaring("CarmichaelTotient.carmichealTotientFor_odd")
         self.assertIn(fa.FC_PROBLEMS / "Wikipedia" / "CarmichaelTotient.lean", hits)
 
+    def test_find_declaring_file_needs_namespace(self):
+        with tempfile.TemporaryDirectory() as d:
+            probs = Path(d)
+            (probs / "A.lean").write_text("namespace OeisA1\ntheorem conjecture : True := trivial\nend OeisA1\n")
+            (probs / "B.lean").write_text("namespace OeisA2\ntheorem conjecture : True := trivial\nend OeisA2\n")
+            (probs / "C.lean").write_text("theorem OeisA1.conjecture : True := trivial\n")
+            (probs / "D.lean").write_text("namespace X.OeisA1\n\ntheorem conjecture : True := trivial\n")
+            with mock.patch.object(fa, "FC_PROBLEMS", probs):
+                hits = fa.find_fc_files_declaring("OeisA1.conjecture")
+            self.assertEqual([p.name for p in hits], ["A.lean", "C.lean", "D.lean"])
+
 
 class Wrapper(unittest.TestCase):
     """scripts/comparator: only a comparator that demonstrably started can reject."""
