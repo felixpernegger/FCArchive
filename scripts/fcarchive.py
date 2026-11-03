@@ -72,7 +72,8 @@ ALLOWED_IMPORT_ROOTS = {
     "ProofWidgets", "ImportGraph", "LeanSearchClient",
     "FormalConjecturesUtil", "FormalConjecturesForMathlib",
 }
-AI_ASSISTANCE = {"none", "assisted", "generated"}
+# "unknown": the author did not say (e.g. an entry ported from someone else's repository).
+AI_ASSISTANCE = {"none", "assisted", "generated", "unknown"}
 
 
 # ---------------------------------------------------------------------------- names and paths

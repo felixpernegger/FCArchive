@@ -116,7 +116,9 @@ AppArmor profile, the sysctl, or a setuid bwrap.
 ## Entries
 `entries/<p>.toml`, one per FC file. Unknown keys are rejected. `fc_module` must equal the
 path-derived module, `theorems` is non-empty with no duplicates, `authors` is non-empty and each
-author has a `name`, and `ai_assistance` is one of the listed values. `scaffold DECL` writes it.
+author has a `name`, and `ai_assistance` is one of the listed values. `unknown` is for proofs whose
+author made no statement about AI use (e.g. ported from another repository); never guess `none`.
+`scaffold DECL` writes it.
 
 ```toml
 fc_module = "FormalConjectures.ErdosProblems.«125»"   # must equal the path-derived module
@@ -128,7 +130,7 @@ name   = "…"
 github = "…"
 
 [provenance]
-ai_assistance = "none"        # none | assisted | generated
+ai_assistance = "none"        # none | assisted | generated | unknown
 ai_tools      = []
 notes         = ""
 ```
