@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "20261103T151848Z-ErdosProblems__1084-3abda92",
+  "entry": "entries/ErdosProblems/1084.toml",
+  "fc_module": "FormalConjectures.ErdosProblems.«1084»",
+  "declarations": [
+    "Erdos1084.erdos_1084.variants.upper_d1"
+  ],
+  "fc_commit": "7bdc4a42f24c0316f81c73b26121794b2bed96a3",
+  "archive_commit": "3abda92fec6fb267f5af24c7b962d4048f2e30d2",
+  "archive_dirty": false,
+  "lean_toolchain": "leanprover/lean4:v4.33.1",
+  "kernels": [
+    {
+      "name": "lean",
+      "version": "leanprover/lean4:v4.33.1"
+    },
+    {
+      "name": "nanoda",
+      "version": "8de7e0c4ed3052745a7f8725164efd9e76d84c56"
+    }
+  ],
+  "backend": {
+    "kind": "standalone-comparator",
+    "comparator": "3927ad383f208ae977c340a91c48ac9b497d2097",
+    "lean4export": "15f6055e299ad5b89345e533cc2192f4cc00f659",
+    "landrun": "ec104f6edc1e14d7fec6d31146f1ec6f9c192c5a"
+  },
+  "result": "ok",
+  "reasons": [],
+  "timestamp": "2026-11-03T15:18:48Z",
+  "statement_fingerprint": {
+    "method": "placeholder:fc-source-sha256",
+    "value": "5027703f8b47ba9dbe6f04e2063a4df2e748a93cbfdf017acf46417b0fca17ac"
+  },
+  "supersedes": null
+}
