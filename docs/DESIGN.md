@@ -88,9 +88,23 @@ are in `docs/GITHUB.md`.
 
 ## Sandbox and `.lake` hygiene
 Comparator builds and exports the challenge before the solution, and its trust model assumes the
-solution was never built beforehand. CI therefore runs each entry from a `.lake` restored from a
-trusted cache (Mathlib cache plus FC built from the pin), and never runs a plain `lake build` of
-solutions outside comparator.
+solution was never built beforehand. CI restores Mathlib and the FC build from trusted caches, and
+never runs a plain `lake build` of solutions outside comparator.
+
+Comparator's sandbox gives the builds write access to the project's whole `.lake` (comparator
+`v4.33.0`, `safeLakeBuild`: `writablePaths := #[projectDir / ".lake"]`), and a solution can run
+arbitrary IO while it elaborates (`#eval`). With Lake's default layout that includes every
+dependency's build (`.lake/packages/…`) and the `fc_check` binary, so a second entry checked in the
+same workspace could build its challenge from tampered files, or run them outside the sandbox
+(`fc_check`, `lake build`, the wrapper's `lake env`). Found and demonstrated on 2026-11-03.
+Therefore:
+- The dependencies live in **`.deps/`** (`packagesDir` in `lakefile.toml` and the manifest; checked
+  by `check-pin` and, fail-closed, by `scripts/comparator`). The sandbox can read them, not write them.
+- `scripts/comparator` **deletes `.lake` before and after every run**. It only holds the archive's own
+  build (lemmas, solutions, test cases, `fc_check`), which is rebuilt as needed: `fc_check` by
+  `validate` (about 10 s), the rest inside the sandbox.
+- Trusted Lean steps (`lake build` of the FC module, `fc_check`) therefore always see a `.lake` that
+  no solution has written. The negative case `sandbox_writes` checks both halves.
 
 Backend (route A, FC on Lean 4.33.1): standalone `leanprover/comparator` `v4.33.0` with `lean4export`
 `v4.33.0` and landrun, wrapped in `systemd-run --property=RestrictAddressFamilies=~AF_UNIX` (landrun

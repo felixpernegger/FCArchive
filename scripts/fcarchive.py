@@ -45,11 +45,9 @@ ENTRIES = ROOT / "entries"
 SOLUTIONS = ROOT / "FCArchive" / "Solutions"
 LEMMAS = ROOT / "FCArchive" / "Lemmas"
 COMPARATOR_CONFIGS = ROOT / "comparator"
-# Lake's packagesDir (moving to .deps, outside .lake: sandboxed builds may write all of .lake).
-try:
-    PACKAGES_DIR = json.loads((ROOT / "lake-manifest.json").read_text()).get("packagesDir") or ".lake/packages"
-except (OSError, ValueError):
-    PACKAGES_DIR = ".lake/packages"
+# Dependencies live outside `.lake` (lakefile `packagesDir`): sandboxed builds may write all of `.lake`,
+# and scripts/comparator deletes it around every run.
+PACKAGES_DIR = ".deps"
 FC_PKG = ROOT / PACKAGES_DIR / "formal_conjectures"
 FC_PROBLEMS = FC_PKG / "FormalConjectures"
 FC_CHECK = ROOT / ".lake" / "build" / "bin" / "fc_check"
@@ -735,7 +733,7 @@ class FCMirror:
 def read_pin() -> dict:
     lf = tomllib.loads(LAKEFILE.read_text())
     man = json.loads(MANIFEST.read_text())
-    return {"lakefile_requires": lf.get("require", []), "manifest": man,
+    return {"lakefile_requires": lf.get("require", []), "packages_dir": lf.get("packagesDir"), "manifest": man,
             "toolchain": TOOLCHAIN.read_text().strip()}
 
 
@@ -760,6 +758,9 @@ def check_pin(mirror: FCMirror | None = None, rev: str | None = None) -> dict:
         problems.append(f"lakefile git URL is {req.get('git')!r}, must be {FC_URL!r}")
     if not re.fullmatch(r"[0-9a-f]{40}", req.get("rev", "")):
         problems.append("lakefile rev must be a full 40-hex commit")
+    if pin["packages_dir"] != PACKAGES_DIR or pin["manifest"].get("packagesDir") != PACKAGES_DIR:
+        problems.append(f"packagesDir must be {PACKAGES_DIR!r} in lakefile.toml and lake-manifest.json "
+                        f"(outside .lake, which sandboxed builds may write)")
     pkgs = {p["name"]: p for p in pin["manifest"].get("packages", [])}
     fcp = pkgs.get(FC_PKG_NAME)
     if not fcp or fcp.get("type") != "git" or fcp.get("url") != FC_URL or fcp.get("rev") != req.get("rev"):
@@ -782,7 +783,7 @@ def check_pin(mirror: FCMirror | None = None, rev: str | None = None) -> dict:
     if checkout.exists():
         head = git("rev-parse", "HEAD", cwd=FC_PKG).strip()
         if head != req.get("rev"):
-            problems.append(f".lake checkout of FC is at {head[:12]}, not the pin (run lake update/build)")
+            problems.append(f"{PACKAGES_DIR} checkout of FC is at {head[:12]}, not the pin (run lake update/build)")
     return {"ok": not problems, "rev": rev, "fc_main": mirror.main_head(), "problems": problems}
 
 

@@ -84,6 +84,7 @@ class Case:
     reason: str           # substring of one of the failure reasons (or, for accepts, of the log)
     note: str = ""
     expect: str = "reject"
+    post: list[Path] = dataclasses.field(default_factory=list)  # files that must not exist afterwards
 
 
 def cases() -> list[Case]:
@@ -111,6 +112,11 @@ def cases() -> list[Case]:
              real("native_decide", "NativeDecide"), "comparator", "Illegal axiom detected"),
         Case("sorry_proof", "proof is sorry",
              real("sorry_proof", "SorryProof"), "comparator", "Illegal axiom detected: 'sorryAx'"),
+        # The sandbox: a solution build may write `.lake` (wiped around each run) but not `.deps`.
+        Case("sandbox_writes", "solution build writes into .deps and .lake (proof is sorry)",
+             real("sandbox_writes", "SandboxWrites"), "comparator", "Illegal axiom detected: 'sorryAx'",
+             note="neither probe file may exist after the run",
+             post=[fa.FC_PKG / ".lake" / "SANDBOX_WRITE_PROBE", ROOT / ".lake" / "SANDBOX_WRITE_PROBE"]),
         # Names and imports.
         Case("renamed", "target theorem renamed in the solution",
              real("renamed", "Renamed"), "comparator", "not found in",
@@ -225,6 +231,10 @@ def main() -> int:
                  "note": c.note, "seconds": round(time.time() - t0)}
         if c.name == "imports_fc_module":
             extra["comparator_only_exit"] = comparator_only(c.name, c.target, [THM], paranoid)
+        left = [str(p) for p in c.post if p.exists()]
+        if left:
+            r.fail(f"files left behind by the solution build: {left}")
+            extra["stage_expected"] = "post-check"  # never matches: the case fails
         record(c.name, c.expect, r, extra)
 
     a.out.parent.mkdir(parents=True, exist_ok=True)

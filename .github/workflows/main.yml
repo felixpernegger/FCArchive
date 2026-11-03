@@ -80,7 +80,7 @@ jobs:
         id: fcbuild
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: tree/.lake/packages/formal_conjectures/.lake
+          path: tree/.deps/formal_conjectures/.lake
           key: fc-build-${{ hashFiles('tree/lake-manifest.json', 'tree/lean-toolchain') }}
 
       - name: Build trusted parts and preflight the sandbox
@@ -109,7 +109,7 @@ jobs:
         if: steps.fcbuild.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: tree/.lake/packages/formal_conjectures/.lake
+          path: tree/.deps/formal_conjectures/.lake
           key: ${{ steps.fcbuild.outputs.cache-primary-key }}
 
       - name: Verify and write ledger records (no credentials)

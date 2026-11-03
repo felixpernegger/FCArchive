@@ -103,6 +103,7 @@ The full run takes about 11.5 minutes.
 | axiom_via_lemma | comparator | Illegal axiom detected: `ArchiveTestSupport.totient_two_mul` |
 | native_decide | comparator | Illegal axiom detected: `…_native.native_decide.ax_1_1` |
 | sorry_proof | comparator | Illegal axiom detected: `sorryAx` |
+| sandbox_writes (build writes `.deps` and `.lake`) | comparator | `sorryAx`; and afterwards neither probe file exists |
 | renamed | comparator | lean4export: constant … not found in environment |
 | imports_fc_module | validate | imports the entry's own FC module (comparator alone: accepted) |
 | imports_fc_via_helper | validate | helper imports the entry's own FC module |
