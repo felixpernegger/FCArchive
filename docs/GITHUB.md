@@ -150,6 +150,7 @@ persisted credentials, and no cache saves in PR workflows.
 git worktree add --detach /tmp/base main && ln -s "$PWD/.tools" /tmp/base/.tools
 BASE_SHA=$(git rev-parse main) AUTHOR_ID=188575194 HEAD_REPO=me/x BASE_REPO=me/x \
   /tmp/base/scripts/ci/pr.sh gate . out
+BASE_SHA=$(git rev-parse main) /tmp/base/scripts/ci/affected.sh .   # 0 entries: CI skips the Lean setup
 BASE_SHA=$(git rev-parse main) /tmp/base/scripts/ci/pr.sh verify . out
 scripts/fcarchive comment-body out          # the comment that would be posted
 

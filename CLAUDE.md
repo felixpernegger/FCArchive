@@ -100,7 +100,7 @@ scripts/comparator CONFIG [--paranoid] # sandboxed comparator; exit 0 accept / 1
 scripts/harvest.py all                 # M5: classify FC's formal_proof links -> docs/HARVEST.md (hours; local only)
 
 python3 -I tests/test_fcarchive.py     # unit tests incl. workflow security policy (fast; one fetch of FC main)
-scripts/ci/{sandbox,setup,pr,main,bump,comment,ledger-guard}.sh   # CI jobs, runnable locally (docs/GITHUB.md §9)
+scripts/ci/{sandbox,setup,affected,pr,main,bump,comment,ledger-guard}.sh   # CI jobs, runnable locally (docs/GITHUB.md §9)
 tests/negative.py                      # negative suite (~12 min); every case rejected bar documented accepts
 ```
 

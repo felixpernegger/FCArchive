@@ -83,37 +83,53 @@ jobs:
           path: base
           persist-credentials: false
 
+      # No affected entries: skip the Lean setup (pr.sh verify then reports an empty result).
+      # A base without affected.sh (this step's own introduction) skips the step: full setup.
+      - name: Find affected entries
+        id: affected
+        if: hashFiles('base/scripts/ci/affected.sh') != ''
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: base/scripts/ci/affected.sh tree
+
       - name: Restore elan and toolchains
+        if: steps.affected.outputs.none != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.elan
           key: elan-${{ hashFiles('base/tools/versions.env', 'base/lean-toolchain') }}
 
       - name: Restore comparator tools
+        if: steps.affected.outputs.none != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: base/.tools
           key: tools-${{ hashFiles('base/tools/versions.env', 'base/tools/install.sh', 'base/lean-toolchain') }}
 
       - name: Restore Mathlib cache
+        if: steps.affected.outputs.none != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/mathlib
           key: mathlib-${{ hashFiles('tree/lake-manifest.json') }}
 
       - name: Check the sandbox (fails closed)
+        if: steps.affected.outputs.none != 'true'
         run: base/scripts/ci/sandbox.sh
 
       - name: Set up (pinned elan, tools, Lake dependencies, Mathlib cache)
+        if: steps.affected.outputs.none != 'true'
         run: base/scripts/ci/setup.sh deps tree
 
       - name: Restore FC build (per FC commit and toolchain)
+        if: steps.affected.outputs.none != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: tree/.deps/formal_conjectures/.lake
           key: fc-build-${{ hashFiles('tree/lake-manifest.json', 'tree/lean-toolchain') }}
 
       - name: Build trusted parts (fc_check, FC utilities) and preflight the sandbox
+        if: steps.affected.outputs.none != 'true'
         run: base/scripts/ci/setup.sh build tree
 
       - name: Verify changed entries (comparator, paranoid)

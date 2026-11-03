@@ -350,6 +350,20 @@ class Repo(unittest.TestCase):
         self.assertEqual(rec["result"], "superseded")
         self.assertEqual(self.fa.removed_entry_records(self.base, True), [])  # only once
 
+    def test_affected_script(self):
+        def affected():
+            out = self.tmp / "gh_output"
+            out.write_text("")
+            env = {**os.environ, "BASE_SHA": self.base, "GITHUB_OUTPUT": str(out)}
+            p = subprocess.run([str(REPO / "scripts/ci/affected.sh"), str(self.root)], env=env,
+                               capture_output=True, text=True, check=True)
+            return p.stdout, out.read_text()
+        self.write("docs/x.md", "docs only\n")
+        self.assertEqual(affected(), ("affected entries: 0\n", "none=true\n"))
+        p = self.root / "FCArchive/Solutions/Wikipedia/CarmichaelTotient.lean"
+        p.write_text(p.read_text() + "\n")
+        self.assertEqual(affected(), ("affected entries: 1\n", "none=false\n"))
+
     def test_changed_entries(self):
         p = self.root / "FCArchive/Solutions/Wikipedia/CarmichaelTotient.lean"
         p.write_text(p.read_text() + "\n")
@@ -721,6 +735,21 @@ class Workflows(unittest.TestCase):
         for p in self.WF:
             for m in _re.finditer(r"run: (?:base|tree|code)/(scripts/ci/[\w.-]+)", p.read_text()):
                 self.assertTrue(os.access(REPO / m.group(1), os.X_OK), f"{p.name}: {m.group(1)}")
+
+    def test_verify_skips_setup_only_without_affected_entries(self):
+        """Every step between 'Find affected entries' and the verify step is skipped exactly when
+        affected.sh reported none; the verify step itself always runs (and fails without Lean if
+        pr.sh disagrees)."""
+        import re as _re
+        job = (REPO / ".github/workflows/pr.yml").read_text().split("\n  verify:\n", 1)[1]
+        steps = _re.split(r"(?m)^      - name: ", job)[1:]
+        names = [s.splitlines()[0] for s in steps]
+        i, j = names.index("Find affected entries"), names.index("Verify changed entries (comparator, paranoid)")
+        for s in steps[i + 1:j]:
+            self.assertIn("if: steps.affected.outputs.none != 'true'\n", s, s.splitlines()[0])
+        for s in steps[:i] + steps[j:j + 1]:
+            self.assertNotIn("steps.affected", s, s.splitlines()[0])
+        self.assertIn("run: base/scripts/ci/affected.sh tree", steps[i])
 
 
 if __name__ == "__main__":
