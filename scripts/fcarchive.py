@@ -72,7 +72,8 @@ ALLOWED_IMPORT_ROOTS = {
     "ProofWidgets", "ImportGraph", "LeanSearchClient",
     "FormalConjecturesUtil", "FormalConjecturesForMathlib",
 }
-AI_ASSISTANCE = {"none", "assisted", "generated"}
+# "unknown": the author did not say (e.g. an entry ported from someone else's repository).
+AI_ASSISTANCE = {"none", "assisted", "generated", "unknown"}
 
 
 # ---------------------------------------------------------------------------- names and paths
@@ -940,14 +941,18 @@ def removed_entry_records(head: str, dirty: bool) -> list[Path]:
 
 def find_fc_files_declaring(decl: str) -> list[Path]:
     """Text search narrowing; `fc_check` confirms. A declaration `A.B.c` may be written as any suffix
-    (`c`, `B.c`, …) inside matching namespaces."""
+    (`c`, `B.c`, …) inside matching namespaces. A suffix that drops `…B.` only counts in a file that
+    opens a namespace ending in `B`; otherwise a bare `conjecture` would match hundreds of files."""
     parts = split_module(decl)
-    suffixes = [".".join(quote_component(x) for x in parts[k:]) for k in range(len(parts))]
-    pats = [re.compile(rf"\b(?:theorem|lemma)\s+{re.escape(s)}(?=[\s:({{\[⦃])") for s in suffixes]
+    pats = []
+    for k in range(len(parts)):
+        s = ".".join(quote_component(x) for x in parts[k:])
+        ns = None if k == 0 else re.compile(rf"\bnamespace\s+(?:\S+\.)?{re.escape(quote_component(parts[k - 1]))}(?=\s)")
+        pats.append((re.compile(rf"\b(?:theorem|lemma)\s+{re.escape(s)}(?=[\s:({{\[⦃])"), ns))
     hits = []
     for p in sorted(FC_PROBLEMS.rglob("*.lean")):
         text = p.read_text()
-        if any(pt.search(text) for pt in pats):
+        if any(pt.search(text) and (ns is None or ns.search(text)) for pt, ns in pats):
             hits.append(p)
     return hits
 

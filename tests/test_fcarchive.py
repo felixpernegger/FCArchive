@@ -144,6 +144,18 @@ class Pure(unittest.TestCase):
                               log=["error: FCArchive/Solutions/X.lean:3:4: unknown identifier 'foo'"])
         self.assertEqual(fa.classify(broken, True), "needs-repair")
 
+    def test_ai_assistance_values(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "e.toml"
+            t = SimpleNamespace(entry=p, fc_module="M")
+            for ai, ok in [("none", True), ("generated", True), ("unknown", True), ("maybe", False)]:
+                p.write_text(f'fc_module = "M"\ntheorems = ["x"]\n\n[[authors]]\nname = "T"\n\n'
+                             f'[provenance]\nai_assistance = "{ai}"\n')
+                r = fa.Report("e")
+                fa.load_entry(t, r)
+                self.assertEqual(r.ok, ok, (ai, r.reasons))
+
 
 class Repo(unittest.TestCase):
     """Each test gets a fresh clone (scripts from the working tree, committed as the base)."""
@@ -563,6 +575,17 @@ class Scaffold(unittest.TestCase):
     def test_find_declaring_file(self):
         hits = fa.find_fc_files_declaring("CarmichaelTotient.carmichealTotientFor_odd")
         self.assertIn(fa.FC_PROBLEMS / "Wikipedia" / "CarmichaelTotient.lean", hits)
+
+    def test_find_declaring_file_needs_namespace(self):
+        with tempfile.TemporaryDirectory() as d:
+            probs = Path(d)
+            (probs / "A.lean").write_text("namespace OeisA1\ntheorem conjecture : True := trivial\nend OeisA1\n")
+            (probs / "B.lean").write_text("namespace OeisA2\ntheorem conjecture : True := trivial\nend OeisA2\n")
+            (probs / "C.lean").write_text("theorem OeisA1.conjecture : True := trivial\n")
+            (probs / "D.lean").write_text("namespace X.OeisA1\n\ntheorem conjecture : True := trivial\n")
+            with mock.patch.object(fa, "FC_PROBLEMS", probs):
+                hits = fa.find_fc_files_declaring("OeisA1.conjecture")
+            self.assertEqual([p.name for p in hits], ["A.lean", "C.lean", "D.lean"])
 
 
 class Wrapper(unittest.TestCase):

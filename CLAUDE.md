@@ -85,7 +85,7 @@ tools/install.sh                       # Go, landrun, comparator + lean4export (
 lake exe cache get                     # Mathlib cache (FC has no cache; FC modules build from source)
 lake build fc_check                    # trusted Lean-level checker
 
-scripts/fcarchive scaffold DECL --author NAME [--github U] [--ai none|assisted|generated]
+scripts/fcarchive scaffold DECL --author NAME [--github U] [--ai none|assisted|generated|unknown]
                                        # entry + verbatim FC copy as solution + config; refuses ineligible DECL
 scripts/fcarchive generate [--check]   # comparator/ from entries/; --check = report drift only
 scripts/fcarchive validate [ENTRY...] [--base REF [--allow-trusted]]
