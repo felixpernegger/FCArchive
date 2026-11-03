@@ -1,0 +1,12 @@
+fc_module = "FormalConjectures.ErdosProblems.«233»"
+theorems = ["Erdos233.erdos_233.variants.lower_bound"]
+source = "https://github.com/mzhorvath1/formal-conjectures/blob/032848c62fdf4c422bb0ee6663dc8d009d456c2c/FormalConjectures/ErdosProblems/233.lean"
+
+[[authors]]
+name = "Miklós Z. Horváth"
+github = "mzhorvath1"
+
+[provenance]
+ai_assistance = "unknown"
+ai_tools = []
+notes = "Ported from https://github.com/mzhorvath1/formal-conjectures/blob/032848c62fdf4c422bb0ee6663dc8d009d456c2c/FormalConjectures/ErdosProblems/233.lean by scripts/harvest.py (M5): the linked file with the pinned FC file's header. Proof unchanged. The source makes no statement about AI use."

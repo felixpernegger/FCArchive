@@ -1,0 +1,12 @@
+fc_module = "FormalConjectures.OEIS.«108211»"
+theorems = ["OeisA108211.conjecture"]
+source = "https://github.com/chy4pro/formal-conjectures/blob/f24f80aeaa3d5073bf4a54ed9daa102a5e0f1fad/FormalConjectures/OEIS/108211.lean"
+
+[[authors]]
+name = "chy4pro"
+github = "chy4pro"
+
+[provenance]
+ai_assistance = "generated"
+ai_tools = ["Claude", "OpenAI models"]
+notes = "Ported from https://github.com/chy4pro/formal-conjectures/blob/f24f80aeaa3d5073bf4a54ed9daa102a5e0f1fad/FormalConjectures/OEIS/108211.lean by scripts/harvest.py (M5): the linked file with the pinned FC file's header. Proof unchanged. The source commit states: \"AI Usage Disclosure: this proof was produced by an automated multi-agent pipeline (Claude + OpenAI models) with cross-vendor adversarial review of the informal argument, then ported and kernel-checked under this repository's toolchain.\""

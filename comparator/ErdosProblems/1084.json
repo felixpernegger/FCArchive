@@ -1,0 +1,13 @@
+{
+  "challenge_module": "FormalConjectures.ErdosProblems.«1084»",
+  "solution_module": "FCArchive.Solutions.ErdosProblems.«1084»",
+  "theorem_names": [
+    "Erdos1084.erdos_1084.variants.upper_d1"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}

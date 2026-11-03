@@ -1,0 +1,13 @@
+{
+  "challenge_module": "FormalConjectures.OEIS.«248802»",
+  "solution_module": "FCArchive.Solutions.OEIS.«248802»",
+  "theorem_names": [
+    "OeisA248802.a_ten_mul_add_two_eq"
+  ],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": false
+}
