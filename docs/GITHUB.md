@@ -85,7 +85,8 @@ Setup:
    Untick "Webhook → Active". Repository permissions: **Checks: read and write**, **Contents: read and
    write**, **Pull requests: read and write**, Metadata: read. "Where can this app be installed": only
    on this account.
-2. Generate a private key (it downloads a `.pem`). Install the App on **this repository only**.
+2. Generate a private key: App settings → Credentials → Key pairs → New key (it downloads a `.pem`;
+   delete it once stored as the secret). Install the App (sidebar "Install App") on **this repository only**.
 3. Repository → Settings → Secrets and variables → Actions: add the **variable**
    `FCARCHIVE_APP_CLIENT_ID` (the App's client ID) and the **secret** `FCARCHIVE_APP_PRIVATE_KEY`
    (the whole `.pem` content).
