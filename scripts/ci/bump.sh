@@ -46,7 +46,8 @@ propose)
   branch=$(cat "$OUT/branch"); read -r old new < "$OUT/revs"
   git switch -c "$branch"
   git add "${pins[@]}"
-  git -c user.name="fcarchive-bump[bot]" -c user.email="fcarchive-bump@users.noreply.github.com" \
+  # The App's bot account (.github/maintainers.json), so the commit is attributed to it on GitHub.
+  git -c user.name="fcarchive-bot[bot]" -c user.email="351732971+fcarchive-bot[bot]@users.noreply.github.com" \
       commit -qm "bump: Formal Conjectures ${old:0:12} -> ${new:0:12}"
   auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
   git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin "HEAD:refs/heads/$branch"
