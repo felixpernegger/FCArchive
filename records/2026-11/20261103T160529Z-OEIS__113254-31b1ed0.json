@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "20261103T160529Z-OEIS__113254-31b1ed0",
+  "entry": "entries/OEIS/113254.toml",
+  "fc_module": "FormalConjectures.OEIS.«113254»",
+  "declarations": [
+    "OeisA113254.a_odd_is_square"
+  ],
+  "fc_commit": "fd57f5d489321515f695ea205913d0ac3289f41c",
+  "archive_commit": "31b1ed0dd2786126601f882ec44d418d0fc52c55",
+  "archive_dirty": false,
+  "lean_toolchain": "leanprover/lean4:v4.33.1",
+  "kernels": [
+    {
+      "name": "lean",
+      "version": "leanprover/lean4:v4.33.1"
+    },
+    {
+      "name": "nanoda",
+      "version": "8de7e0c4ed3052745a7f8725164efd9e76d84c56"
+    }
+  ],
+  "backend": {
+    "kind": "standalone-comparator",
+    "comparator": "3927ad383f208ae977c340a91c48ac9b497d2097",
+    "lean4export": "15f6055e299ad5b89345e533cc2192f4cc00f659",
+    "landrun": "ec104f6edc1e14d7fec6d31146f1ec6f9c192c5a"
+  },
+  "result": "ok",
+  "reasons": [],
+  "timestamp": "2026-11-03T16:05:29Z",
+  "statement_fingerprint": {
+    "method": "placeholder:fc-source-sha256",
+    "value": "46acf4e31b51ce780f6ed55c4f7a5413e0d078a7c00234a25cc21733ccfdd151"
+  },
+  "supersedes": "20261103T152811Z-OEIS__113254-3abda92"
+}
