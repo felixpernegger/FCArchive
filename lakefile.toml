@@ -13,7 +13,7 @@ relaxedAutoImplicit = false
 [[require]]
 name = "formal_conjectures"
 git = "https://github.com/google-deepmind/formal-conjectures.git"
-rev = "fd57f5d489321515f695ea205913d0ac3289f41c"
+rev = "e45e0484418a66ec3bf9a9abcf36a5aa40fd7268"
 
 # Untrusted: helper lemmas contributed alongside solutions.
 [[lean_lib]]
